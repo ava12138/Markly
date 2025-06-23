@@ -1,0 +1,15 @@
+qs
+解析：(1) 由正弦定理得 a = 2 \Rightarrow \sin ( A + \frac { \pi } { 3 } ) = 1 ， \therefore A + \frac { \pi } { 3 } = 2 k \pi + \frac { \pi } { 2 } ( k \in Z )
+[[12]
+２４
+解析：(1) a = 1 时， f ( x ) = e ^ { x } - x - 1
+切线方程为 y = e x - y - 1
+(2) f ^ { \prime } ( x ) = e ^ { x } - a ， 当 a \leq 0 时， f ^ { \prime } ( x ) > 0 恒成立， f ( x ) 无极值
+当 a > 0 时， f ^ { \prime } ( x ) > 0 \Leftrightarrow x > \ln a
+f ^ { \prime } ( x ) < 0 \Leftrightarrow x < \ln a
+f ( x ) 在 (- \infty , \ln a ) 上， f ( x ) 在 ( \ln a , + \infty ) 上， f ( x ) 在 x = \ln a 处取极小值
+依题意有 f ( \ln a ) = a - a \ln a - a ^ { 3 } < 0 ， : a ^ { 2 } + \ln a - 1 > 0
+g ( a ) = a ^ { 2 } + \ln a - 1 在 ( 0 , + \infty ) 上且 g ( 1 ) = 0
+: g ( a ) > 0 \Leftrightarrow a > 1
+故 a 的取值范围是 ( 1 , + \infty ) .
+-\frac { 2 } { 3 } \sqrt { \frac { 2 } { 3 } }

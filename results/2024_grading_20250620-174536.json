@@ -1,0 +1,42 @@
+[
+    {
+        "question_id": 1,
+        "question_content": "12．设 S _ { n } 为等差数列 { a _ { n } } 的前 n 项和，若 a _ { 3 } + a _ { 4 } = 7 ， 3 a _ { 2 } + a _ { 5 } = 5 ，则 S _ { 1 0 } = ________ .",
+        "student_answer": "95",
+        "score": 5.0,
+        "max_score": 5.0,
+        "rationale": "学生的答案与标准答案完全一致，均为95。学生正确地解出了等差数列的首项和公差，并计算了前10项的和，过程无误。"
+    },
+    {
+        "question_id": 2,
+        "question_content": "13．已知 α 为第一象限角， β 为第三象限角， tan α + tan β = 4 ， tan α tan β = √ 2 + 1 ，则 sin ( α + β ) = ________．",
+        "student_answer": "-\\frac { 2 \\sqrt { 2 } } { 3 }",
+        "score": 0.0,
+        "max_score": 5.0,
+        "rationale": "学生的答案形式上与标准答案相同，但未正确考虑α和β所在象限对sin(α + β)符号的影响，导致结果错误。"
+    },
+    {
+        "question_id": 3,
+        "question_content": "14 . 在下图的 4 * 4 方格表中有 4 个方格，要求每行和每列均恰有一个方格被选中，则共有 ________ 种选法 ; 在符合上述要求的选法中 , 选中方格中的四个数之和的最大值是 ________ .",
+        "student_answer": "２４; [ 1 2 ]",
+        "score": 2.5,
+        "max_score": 5.0,
+        "rationale": "学生的答案在第一个空中正确地给出了24，与标准答案一致。但在第二个空中，学生提供了[1 2]，这与标准答案112不符，显示出计算错误或误解。因此，第一部分得满分，第二部分不得分，总分2.5。"
+    },
+    {
+        "question_id": 4,
+        "question_content": "15 . ( 1 3 分 ) 记 \\Delta _ { A B C } 的内角 A 、 B 、 C 的对边分别为 a 、 b 、 c ， 已知 \\sin A + \\sqrt { 3 } \\cos A = 2 . ( 1 ) 求 A ； ( 2 ) 若 a = 2 ， \\sqrt { 2 } b \\sin C = c \\sin 2 B ， 求 \\Delta _ { A B C } 的周长 .",
+        "student_answer": "解析：(1) 由正弦定理得： \\(\\sin A + \\sin B + \\sin C = 2 \\Rightarrow \\sin (A + \\frac { \\pi } { 3 } ) = 1 \\Rightarrow A + \\frac { \\pi } { 3 } = 2 k \\pi + \\frac { \\pi } { 2 } \\) (k \\in Z) 又 \\( A \\in (0, \\pi ) \\)， \\(\\therefore A = \\frac { \\pi } { 6 } \\) (2) 由正弦定理得： \\( b / c = \\sin B / \\sin C \\) 结合 \\(\\sqrt { 2 } b \\sin C = c \\sin 2 B = 2 c \\cdot \\sin B \\cdot \\cos B \\) 得 \\(\\cos B = \\frac { \\sqrt { 2 } } { 2 } \\)，而 \\( B \\in (0, \\pi ) \\)， \\(\\therefore B = \\frac { \\pi } { 4 } \\) 由 \\( A + B + C = \\pi \\) 得 \\(\\sin C = \\sin (A + B) = \\sin A \\cos B + \\cos A \\sin B = \\frac { \\sqrt { 6 } } { 4 } \\) \\(\\therefore A + B + C = \\pi \\) 得 \\( A + B + C = a ( 1 + \\frac { \\sin B + \\sin C } { \\sin A } ) \\) \\(\\therefore A + B + C = a ( 1 + \\sqrt { 6 } + 3 \\sqrt { 2 } ) \\)",
+        "score": 0.0,
+        "max_score": 13.0,
+        "rationale": "学生的答案在解答过程中存在多处错误，尤其是在第一问中错误地应用了正弦定理，导致结果不正确。第二问中虽然得出了正确的角B，但在计算周长时出现了错误，导致结果与标准答案不符。整体来看，学生的答案与标准答案和评分标准相差较大，因此不得分。"
+    },
+    {
+        "question_id": 5,
+        "question_content": "16. ( 1 5 分 ) 已知函数 \\( f ( x ) = e ^ { x } - a x - a ^ { 3 } \\).\n( 1 ) 当 \\( a = 1 \\) 时，求曲线 \\( y = f ( x ) \\) 在点 ( l , f ( l ) ) 处的切线方程\n( 2 )若f(x)有极小值，且极小值小于0，求a的取值范围",
+        "student_answer": "解析：(1) a = 1 时， f ( x ) = e ^ { x } - x - 1\n\n切线方程为 y = e x - y - 1\n\n(2) f ^ { \\prime } ( x ) = e ^ { x } - a ， 当 a \\leq 0 时， f ^ { \\prime } ( x ) > 0 恒成立， f ( x ) 无极值\n\n当 a > 0 时， f ^ { \\prime } ( x ) > 0 \\Leftrightarrow x > \\ln a\n\nf ^ { \\prime } ( x ) < 0 \\Leftrightarrow x < \\ln a\n\nf ( x ) 在 ( - \\infty , \\ln a ) ， ( \\ln a , + \\infty ) ， ( + \\infty ) 在 x = \\ln a 处取极小值\n\n依题意有 f ( \\ln a ) = a - a \\ln a - a ^ { 3 } < 0 ， : a ^ { 2 } + \\ln a - 1 > 0\n\ng ( a ) = a ^ { 2 } + \\ln a - 1 在 ( 0 , + \\infty ) 上且 g ( 1 ) = 0\n\n: g ( a ) > 0 \\Leftrightarrow a > 1\n\n故 a 的取值范围是 ( 1 , + \\infty ) .",
+        "score": 10.0,
+        "max_score": 15.0,
+        "rationale": "学生在第二部分的解答正确且详细，得到了a > 1的结论，符合标准答案。而第一部分的切线方程解析有误，未能正确计算导数和切线方程，因此不得分。"
+    }
+]
