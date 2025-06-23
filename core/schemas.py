@@ -4,7 +4,6 @@
 """
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
-from PIL import Image
 
 
 class Question(BaseModel):
@@ -45,22 +44,3 @@ class GradingResult(BaseModel):
     rationale: str = Field(..., description="评分理由")
     grader_type: str = Field(default="llm", description="评分类型：llm, manual等")
 
-
-class AnswerSheetResult(BaseModel):
-    """整张答题卡的处理结果"""
-    paper_id: str = Field(..., description="试卷ID")
-    student_id: Optional[str] = Field(default=None, description="学生ID")
-    total_score: float = Field(..., description="总得分")
-    max_total_score: float = Field(..., description="总满分")
-    ocr_results: List[OCRResult] = Field(..., description="OCR识别结果列表")
-    grading_results: List[GradingResult] = Field(..., description="阅卷结果列表")
-    processing_time: float = Field(default=0.0, description="处理耗时(秒)")
-
-
-class ProcessingStatus(BaseModel):
-    """处理状态"""
-    current_step: str = Field(..., description="当前处理步骤")
-    progress: float = Field(..., description="进度百分比(0-100)")
-    message: str = Field(default="", description="状态消息")
-    is_completed: bool = Field(default=False, description="是否完成")
-    error: Optional[str] = Field(default=None, description="错误信息") 

@@ -21,7 +21,7 @@ class OcrPrompts:
         if 'local' in recognizer_type or 'api' in recognizer_type:
             if question_type == 'subjective':
                 # 为主观题提供一个更通用的文本提取提示
-                return "This is a subjective answer. Accurately extract all handwritten text from the image."
+                return "This is a subjective answer. Accurately extract all handwritten text from the image. All mathematical formulas, numbers, and symbols must be returned in LaTeX format."
             else:  # fill_blank
                 # 为填空题保留精确的、要求LaTeX的提示
                 return "This is a fill-in-the-blank answer. Accurately extract all handwritten text. All mathematical formulas, numbers, and symbols must be returned in LaTeX format."
@@ -84,11 +84,11 @@ Follow these steps to grade the answer:
 **Standard Answer:**
 {question.standard_answer}
 
-**Instructions for Fill-in-the-Blank Grading:**
-1.  Your task is to strictly determine if the "Student's Answer" is correct compared to the "Standard Answer".
-2.  The student's answer should be an exact match or a trivial variation of the standard answer.
-3.  If the answer is correct, give the maximum score. If it is incorrect, give 0. No partial scores are allowed.
-4.  The "rationale" MUST be in Chinese.
+  **Instructions for Fill-in-the-Blank Grading:**
+  1.  Your task is to strictly determine if the "Student's Answer" is correct compared to the "Standard Answer".
+  2.  The student's answer should be an exact match or a trivial variation of the standard answer.
+  3.  If this question has multiple blanks ({question.num_blanks} blank(s)), award points proportionally - each correct blank gets {question.score / question.num_blanks:.2f} points.
+  4.  The "rationale" MUST be in Chinese.
 """
 
         # 为所有提示添加最终的JSON输出格式说明

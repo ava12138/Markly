@@ -9,6 +9,8 @@ __pycache__/
 data/
 input_images/
 results/
+.env
+.specstory
 # Distribution / packaging
 .Python
 build/
