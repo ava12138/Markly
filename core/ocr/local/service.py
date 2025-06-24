@@ -4,6 +4,7 @@ OCR Service Manager (local)
 import logging
 import uuid
 import atexit
+import threading
 from multiprocessing import Process, Queue
 from PIL import Image
 import os
@@ -45,6 +46,7 @@ class OCRService:
         self.model_name = os.getenv("OCR_MODEL_NAME", model_name)
         self._task_queue = Queue()
         self._result_queue = Queue()
+        self._recognition_lock = threading.Lock()  # 添加线程锁
         
         self.start_service()
         atexit.register(self.stop_service)
@@ -76,31 +78,79 @@ class OCRService:
         self._process = None
 
     def recognize(self, image: Image.Image, prompt: str) -> str:
-        task_id = str(uuid.uuid4())
-        
+        # 使用线程锁确保同时只有一个识别请求被处理
+        with self._recognition_lock:
+            task_id = str(uuid.uuid4())
+            
+            try:
+                # 检查进程状态
+                if not self._process or not self._process.is_alive():
+                    logger.warning(f"任务 {task_id} 开始前检测到进程已停止，重新启动服务...")
+                    self.start_service()
+                
+                # 直接在内存中将图片转为Base64 URI，不再写临时文件
+                image_uri = _convert_image_to_base64_uri(image)
+                
+                logger.info(f"将任务 {task_id} 发送到工作队列...")
+                self._task_queue.put((task_id, image_uri, prompt))
+
+                # 等待结果，设置120秒超时
+                logger.debug(f"等待任务 {task_id} 的结果...")
+                res_id, result_text = self._result_queue.get(timeout=120)
+                
+                if res_id != task_id:
+                    logger.error(f"任务ID不匹配！预期: {task_id}, 收到: {res_id}.")
+                    return f"错误：任务ID不匹配。收到了另一个任务的结果。"
+
+                logger.info(f"收到任务 {task_id} 的结果。")
+                
+                # 任务完成后进行状态检查
+                self._post_task_cleanup()
+                
+                return result_text
+
+            except Exception as e:
+                logger.error(f"本地OCR识别服务出错: {e}", exc_info=True)
+                logger.error(f"异常类型: {type(e).__name__}")
+                
+                # 检查进程状态
+                process_alive = self._process and self._process.is_alive()
+                logger.error(f"进程状态: {'存活' if process_alive else '已死亡'}")
+                
+                if not process_alive:
+                    logger.error("OCR工作进程已死，尝试重启...")
+                    self.start_service()
+                else:
+                    logger.error("进程仍然存活，但出现了其他异常")
+                    
+                return f"识别服务发生错误: {e}"
+
+    def _post_task_cleanup(self):
+        """任务完成后的清理和状态检查"""
         try:
-            # 直接在内存中将图片转为Base64 URI，不再写临时文件
-            image_uri = _convert_image_to_base64_uri(image)
+            # 检查队列状态
+            task_queue_size = self._task_queue.qsize()
+            result_queue_size = self._result_queue.qsize()
             
-            logger.info(f"将任务 {task_id} 发送到工作队列...")
-            self._task_queue.put((task_id, image_uri, prompt))
-
-            # 等待结果，设置120秒超时
-            res_id, result_text = self._result_queue.get(timeout=120)
+            if task_queue_size > 0:
+                logger.warning(f"任务队列中还有 {task_queue_size} 个未处理任务")
             
-            if res_id != task_id:
-                logger.error(f"任务ID不匹配！预期: {task_id}, 收到: {res_id}.")
-                return f"错误：任务ID不匹配。收到了另一个任务的结果。"
-
-            logger.info(f"收到任务 {task_id} 的结果。")
-            return result_text
-
+            if result_queue_size > 0:
+                logger.warning(f"结果队列中还有 {result_queue_size} 个未取出的结果")
+                # 清理残留的结果
+                while not self._result_queue.empty():
+                    try:
+                        old_result = self._result_queue.get_nowait()
+                        logger.warning(f"清理残留结果: {old_result[0]}")
+                    except:
+                        break
+            
+            # 检查进程状态
+            if self._process and not self._process.is_alive():
+                logger.warning("检测到进程在任务完成后死亡，将在下次调用时重启")
+                
         except Exception as e:
-            logger.error(f"本地OCR识别服务出错: {e}", exc_info=True)
-            if not self._process.is_alive():
-                logger.error("OCR工作进程已死，尝试重启...")
-                self.start_service()
-            return f"识别服务发生错误: {e}"
+            logger.warning(f"状态清理时出现警告: {e}")
 
 def get_ocr_service(**kwargs) -> OCRService:
     return OCRService(**kwargs) 

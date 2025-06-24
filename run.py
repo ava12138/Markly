@@ -97,21 +97,21 @@ def check_requirements():
     print("✅ 环境检查完成。")
     return True
 
-def install_dependencies():
-    """安装依赖"""
-    print("📦 正在检查并安装依赖包...")
-    requirements_file = project_root / 'requirements.txt'
-    try:
-        subprocess.check_call(
-            [sys.executable, "-m", "pip", "install", "-r", str(requirements_file)],
-            stdout=subprocess.DEVNULL, # 隐藏成功的输出
-            stderr=subprocess.PIPE
-        )
-        print("✅ 依赖安装完成。")
-        return True
-    except subprocess.CalledProcessError as e:
-        print(f"❌ 依赖安装失败: {e.stderr.decode()}")
-        return False
+# def install_dependencies():
+#     """安装依赖"""
+#     print("📦 正在检查并安装依赖包...")
+#     requirements_file = project_root / 'requirements.txt'
+#     try:
+#         subprocess.check_call(
+#             [sys.executable, "-m", "pip", "install", "-r", str(requirements_file)],
+#             stdout=subprocess.DEVNULL, # 隐藏成功的输出
+#             stderr=subprocess.PIPE
+#         )
+#         print("✅ 依赖安装完成。")
+#         return True
+#     except subprocess.CalledProcessError as e:
+#         print(f"❌ 依赖安装失败: {e.stderr.decode()}")
+#         return False
 
 def run_app():
     """启动应用"""
@@ -177,10 +177,10 @@ def main():
         print("\n❌ 环境检查失败，请解决上述问题后重试。")
         return
 
-    # 安装依赖
-    if not install_dependencies():
-        print("\n❌ 依赖安装失败，请检查您的pip和Python环境。")
-        return
+    # # 安装依赖
+    # if not install_dependencies():
+    #     print("\n❌ 依赖安装失败，请检查您的pip和Python环境。")
+    #     return
 
     # 启动应用
     run_app()

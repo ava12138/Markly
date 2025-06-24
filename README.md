@@ -114,6 +114,29 @@ API_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
 
 # 本地OCR模型配置（可选）
 OCR_MODEL_NAME="prithivMLmods/Qwen2-VL-OCR-2B-Instruct"
+
+# UI界面参数配置（可选，所有参数都有默认值）
+# 文本区域高度配置
+UI_OCR_RESULT_HEIGHT=350           # OCR识别结果编辑区高度
+UI_QUESTION_CONTENT_HEIGHT=120     # 题目内容输入框高度
+UI_EXPLANATION_HEIGHT=120          # 解析输入框高度
+UI_OCR_DISPLAY_HEIGHT=300          # OCR显示区域高度
+UI_CONTENT_PREVIEW_HEIGHT=350      # 内容预览区域高度
+
+# 图片显示配置
+UI_FILL_BLANK_IMAGE_WIDTH=150      # 填空题图片显示宽度
+UI_LOGO_USE_CONTAINER_WIDTH=true   # Logo是否使用容器宽度
+
+# 列布局配置
+UI_QUESTION_EDITOR_CONTENT_RATIO=0.85    # 题目编辑器内容区比例
+UI_QUESTION_EDITOR_BUTTON_RATIO=0.15     # 题目编辑器按钮区比例
+UI_QUESTION_EDITOR_MAIN_RATIO=2          # 主要编辑区比例
+UI_QUESTION_EDITOR_SETTINGS_RATIO=1      # 设置区比例
+UI_TITLE_DELETE_RATIO=0.9                # 标题区比例
+UI_DELETE_BUTTON_RATIO=0.1               # 删除按钮区比例
+
+# 其他UI配置
+UI_COORDINATE_COLUMNS=4            # 坐标输入列数
 ```
 
 ### 3. 数据准备
@@ -207,6 +230,54 @@ streamlit run 智慧阅卷.py --server.address 0.0.0.0 --server.port 8501
 ```
 
 ## 💡 高级功能
+
+### 🚀 智能优化特性
+
+**模型缓存机制：**
+- OCR识别器和阅卷器实例自动缓存复用
+- 避免重复加载模型，大幅提升响应速度
+- 试卷录入和智慧阅卷共享同一个模型实例
+- 显著减少GPU内存占用
+
+**统一会话管理：**
+- 页面间状态保持一致，切换不丢失数据
+- OCR和阅卷模式配置全局共享
+- 阅卷结果在页面切换后完全保持
+- 智能初始化，确保所有功能正常运行
+
+### UI参数自定义
+系统支持通过环境变量自定义界面参数，提供灵活的用户体验：
+
+**响应式布局配置：**
+```bash
+# 适配小屏幕设备
+UI_OCR_RESULT_HEIGHT=250
+UI_CONTENT_PREVIEW_HEIGHT=250
+UI_OCR_DISPLAY_HEIGHT=200
+
+# 适配超宽屏幕
+UI_QUESTION_EDITOR_MAIN_RATIO=3
+UI_QUESTION_EDITOR_SETTINGS_RATIO=1
+```
+
+**图片显示优化：**
+```bash
+# 增大填空题图片尺寸以便查看
+UI_FILL_BLANK_IMAGE_WIDTH=200
+
+# 禁用容器宽度自适应
+UI_LOGO_USE_CONTAINER_WIDTH=false
+```
+
+**编辑器布局调整：**
+```bash
+# 增加题目内容编辑框高度
+UI_QUESTION_CONTENT_HEIGHT=150
+
+# 调整按钮和内容区比例
+UI_QUESTION_EDITOR_CONTENT_RATIO=0.9
+UI_QUESTION_EDITOR_BUTTON_RATIO=0.1
+```
 
 ### 智能GPU管理
 系统支持多GPU环境下的智能调度：

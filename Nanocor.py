@@ -1,5 +1,5 @@
 from PIL import Image
-from transformers import Qwen2VLForConditionalGeneration, AutoTokenizer, AutoProcessor
+from transformers import AutoTokenizer, AutoProcessor, AutoModelForImageTextToText
 import os
 import glob
 import torch
@@ -40,52 +40,34 @@ def preprocess_image(image_path, max_size=1024):
         print(f"  图片预处理失败: {e}")
         return None
 
-def ocr_page_with_qwen2vl(image_path, model, processor, max_new_tokens=4096):
+def ocr_page_with_nanonets_s(image_path, model, processor, max_new_tokens=4096):
     """
-    使用Qwen2-VL-OCR模型进行OCR识别
+    使用Nanonets-OCR-s模型进行OCR识别
     """
-    prompt = """ Accurately extract all handwritten text. All mathematical formulas, numbers, and symbols must be returned in LaTeX format. """
+    prompt = """Accurately extract all handwritten text from the image. All mathematical formulas, numbers, and symbols must be returned in LaTeX format."""
     
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {
-                    "type": "image",
-                    "image": image_path,
-                },
-                {"type": "text", "text": prompt},
-            ],
-        }
-    ]
     image = Image.open(image_path)
-    # 准备推理输入
-    text = processor.apply_chat_template(
-        messages, tokenize=False, add_generation_prompt=True
-    )
-    inputs = processor(
-        text=[text],
-        images=[image],
-        padding=True,
-        dtype=torch.bfloat16,
-        return_tensors="pt",
-    )
+    messages = [
+        {"role": "system", "content": "You are a helpful assistant."},
+        {"role": "user", "content": [
+            {"type": "image", "image": f"file://{image_path}"},
+            {"type": "text", "text": prompt},
+        ]},
+    ]
+    
+    text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    inputs = processor(text=[text], images=[image], padding=True, return_tensors="pt")
     inputs = inputs.to(model.device)
     
-    with torch.no_grad():
-        generated_ids = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
-        generated_ids_trimmed = [
-            out_ids[len(in_ids) :] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)
-        ]
-        output_text = processor.batch_decode(
-            generated_ids_trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=True
-        )
+    output_ids = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
+    generated_ids = [output_ids[len(input_ids):] for input_ids, output_ids in zip(inputs.input_ids, output_ids)]
     
+    output_text = processor.batch_decode(generated_ids, skip_special_tokens=True, clean_up_tokenization_spaces=True)
     return output_text[0]
 
 def extract_ocr_from_images():
     """
-    从图片中提取OCR文本，使用Qwen2-VL-OCR模型，优化显存使用
+    从图片中提取OCR文本，使用Nanonets-OCR-s模型，优化显存使用
     """
     # 检查GPU可用性
     if torch.cuda.is_available():
@@ -97,11 +79,11 @@ def extract_ocr_from_images():
         device_map = "cpu"
     
     # 初始化模型和处理器
-    print("正在加载Qwen2-VL-OCR模型...")
-    model_path = "prithivMLmods/Qwen2-VL-OCR-2B-Instruct"
+    print("正在加载Nanonets-OCR-s模型...")
+    model_path = "nanonets/Nanonets-OCR-s"
     
     try:
-        model = Qwen2VLForConditionalGeneration.from_pretrained(
+        model = AutoModelForImageTextToText.from_pretrained(
             model_path, 
             torch_dtype="auto", 
             device_map=device_map,
@@ -109,26 +91,29 @@ def extract_ocr_from_images():
         )
         model.eval()
         
+        tokenizer = AutoTokenizer.from_pretrained(model_path)
         processor = AutoProcessor.from_pretrained(model_path)
-        print("Qwen2-VL-OCR模型加载完成")
+        print("Nanonets-OCR-s模型加载完成")
         
     except Exception as e:
         print(f"模型加载失败: {e}")
         # 尝试不使用flash_attention_2
         print("尝试不使用flash_attention_2重新加载...")
-        model = Qwen2VLForConditionalGeneration.from_pretrained(
+        model = AutoModelForImageTextToText.from_pretrained(
             model_path, 
             torch_dtype="auto", 
             device_map=device_map
         )
         model.eval()
         
+        tokenizer = AutoTokenizer.from_pretrained(model_path)
         processor = AutoProcessor.from_pretrained(model_path)
-        print("Qwen2-VL-OCR模型加载完成（未使用flash_attention_2）")
+        print("Nanonets-OCR-s模型加载完成（未使用flash_attention_2）")
     
     # 获取所有jpg图片文件
-    pic_dir = "./input_images/answer/"
+    pic_dir = "/home/lzx/lib/ocr/data/pic"
     jpg_files = glob.glob(os.path.join(pic_dir, "*.jpg"))
+    jpg_files.sort()  # 按文件名从小到大排序
     
     results = []
     
@@ -149,12 +134,12 @@ def extract_ocr_from_images():
                 continue
             
             # 将处理后的图片保存为临时文件
-            temp_path = f"temp_qwen_resized_{i}.jpg"
+            temp_path = f"temp_nanocor_resized_{i}.jpg"
             processed_img.save(temp_path, "JPEG", quality=85)
             
             try:
-                # 使用Qwen2-VL-OCR进行识别
-                ocr_text = ocr_page_with_qwen2vl(temp_path, model, processor, max_new_tokens=4096)
+                # 使用Nanonets-OCR-s进行识别
+                ocr_text = ocr_page_with_nanonets_s(temp_path, model, processor, max_new_tokens=4096)
                 
                 print(f"原始结果: {ocr_text}")  # 调试用
                 
@@ -184,19 +169,19 @@ def extract_ocr_from_images():
     
     finally:
         # 最终清理
-        del model, processor
+        del model, tokenizer, processor
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         gc.collect()
         print("模型已释放，显存已清理")
     
     # 将结果写入文件
-    output_file = "qwen2b_results.txt"
+    output_file = "nanocor_results.txt"
     with open(output_file, 'w', encoding='utf-8') as f:
         for result in results:
             f.write(result + '\n')
     
-    print(f"Qwen2-VL-OCR识别完成，结果已保存到 {output_file}")
+    print(f"Nanonets-OCR-s识别完成，结果已保存到 {output_file}")
     return results
 
 if __name__ == "__main__":

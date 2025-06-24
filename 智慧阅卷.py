@@ -89,8 +89,8 @@ class GradingApp:
         if missing_vars:
             self.ui_components.display_env_config_warning(missing_vars)
         
-        # 初始化会话状态
-        SessionManager.initialize_session_state(self.project_root)
+        # 初始化会话状态 - 使用统一的初始化方法
+        SessionManager.initialize_unified_session_state(self.project_root)
 
         # 创建侧边栏并获取配置
         selected_paper, ocr_mode, grader_mode, start_recognition = self.ui_components.create_sidebar()
