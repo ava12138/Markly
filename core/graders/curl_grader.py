@@ -4,9 +4,9 @@
 import logging
 import subprocess
 import json
-from typing import List
+from typing import List, Tuple
 
-from core.schemas import Question, GradingResult
+from core.schemas import Question
 from .base import BaseGrader
 
 logging.basicConfig(level=logging.INFO)
@@ -25,8 +25,9 @@ class CurlGrader(BaseGrader):
     def grade_batch(
         self, 
         questions: List[Question], 
-        student_answers: List[str]
-    ) -> List[GradingResult]:
+        student_answers: List[str],
+        on_progress: callable = None,
+    ) -> List[Tuple[int, float, str]]:
         """
         使用cURL命令对一批题目进行阅卷。
         """
@@ -72,12 +73,6 @@ class CurlGrader(BaseGrader):
                 rationale = f"处理cURL请求时出错: {e}"
                 score = 0.0
 
-            results.append(GradingResult(
-                question_id=q.id,
-                student_answer=ans,
-                score=0.0, # score
-                max_score=q.score,
-                rationale="错误：cURL阅卷功能尚未实现。" # rationale
-            ))
+            results.append((q.id, 0.0, "错误：cURL阅卷功能尚未实现。"))
             
         return results 

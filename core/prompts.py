@@ -18,7 +18,7 @@ class OcrPrompts:
             str: 生成的提示。
         """
         # 对本地模型和API模型使用相同的、经过优化的提示逻辑
-        if 'local' in recognizer_type or 'api' in recognizer_type:
+        if 'local' in recognizer_type or 'api' in recognizer_type or 'vllm' in recognizer_type:
             if question_type == 'subjective':
                 # 为主观题提供一个更通用的文本提取提示
                 return "This is a subjective answer. Accurately extract all handwritten text from the image. All mathematical formulas, numbers, and symbols must be returned in LaTeX format."

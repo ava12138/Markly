@@ -1,128 +1,137 @@
 """
 图片管理模块
-负责管理和分配答题图片到相应的题目
+负责从数据库获取图片信息以支持UI展示
 """
 
 import logging
 from pathlib import Path
-from typing import List
-from core.schemas import ExamPaper
+from typing import List, Union, Optional, Dict
+from PIL import Image
+
+from core.db import get_exam_paper, list_students, list_images_for_question_by_student
 
 logger = logging.getLogger(__name__)
 
 class ImageManager:
-    """图片管理类"""
-    
+    """图片管理类 (数据库驱动)"""
+
     @staticmethod
-    def get_image_files(answer_dir: Path) -> List[Path]:
+    def preprocess_image(image: Union[Image.Image, str, Path], max_size: int = 1024) -> Optional[Image.Image]:
         """
-        获取答案目录中的所有图片文件
+        预处理图片：调整尺寸以避免显存爆炸
         
         Args:
-            answer_dir: 答案图片目录路径
-            
+            image: PIL Image对象、图片路径字符串或Path对象
+            max_size: 最大边长（像素）
+        
         Returns:
-            list: 排序后的图片文件路径列表
+            处理后的PIL Image对象，失败时返回None
         """
-        if not answer_dir.is_dir():
-            logger.warning(f"答案目录不存在: {answer_dir}")
-            return []
-        
-        image_files = sorted([
-            f for f in answer_dir.glob("*") 
-            if f.suffix.lower() in ['.jpg', '.jpeg', '.png']
-        ])
-        
-        logger.info(f"在 {answer_dir} 中找到 {len(image_files)} 张图片")
-        return image_files
-    
+        try:
+            # 如果传入的是路径，先打开图片
+            if isinstance(image, (str, Path)):
+                img = Image.open(image)
+                logger.debug(f"正在预处理图片: {image}")
+            else:
+                img = image
+            
+            original_size = img.size
+            
+            # 计算缩放比例，保持宽高比
+            if max(img.width, img.height) > max_size:
+                ratio = max_size / max(img.width, img.height)
+                new_width = int(img.width * ratio)
+                new_height = int(img.height * ratio)
+                img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
+                logger.debug(f"图片已从 {original_size} 缩放至 {img.size}")
+            else:
+                logger.debug(f"图片尺寸 {original_size} 无需缩放")
+            
+            # 确保是RGB模式
+            if img.mode != 'RGB':
+                img = img.convert('RGB')
+                logger.debug(f"图片已转换为RGB模式")
+                
+            return img
+            
+        except Exception as e:
+            logger.error(f"图片预处理失败: {e}", exc_info=True)
+            return None
+
     @staticmethod
-    def validate_image_count(exam_paper: ExamPaper, image_files: List[Path]) -> bool:
+    def get_display_student(exam_id: str) -> Optional[Dict]:
         """
-        验证图片数量是否足够
+        获取用于UI展示的第一个学生信息。
+        "第一个"是按 'id' 排序的第一个学生，以确保每次展示一致。
         
         Args:
-            exam_paper: 试卷对象
-            image_files: 图片文件列表
+            exam_id: 考试ID。
             
         Returns:
-            bool: 图片数量是否足够
+            包含学生信息的字典 (e.g., {'id': 1, 'secret_code': '...'}), 或 None.
         """
-        sorted_questions = sorted(exam_paper.questions, key=lambda q: q.id)
-        total_blanks = sum(q.num_blanks for q in sorted_questions)
-        
-        is_valid = len(image_files) >= total_blanks
-        
-        if not is_valid:
-            logger.error(f"图片数量不足。试卷需要 {total_blanks} 张图片，但只找到了 {len(image_files)} 张")
-        else:
-            logger.info(f"图片数量验证通过: 需要 {total_blanks} 张，找到 {len(image_files)} 张")
-        
-        return is_valid
-    
+        try:
+            students = list_students(exam_id=exam_id)
+            if not students:
+                logger.warning(f"考试 '{exam_id}' 未找到任何学生记录。")
+                return None
+            
+            # 仓库层返回的列表可能已排序，但为确保确定性再次排序
+            students.sort(key=lambda s: s['id'])
+            student = students[0]
+            logger.info(f"为UI展示选择的学生 (考试 '{exam_id}'): "
+                        f"ID={student['id']}, 密号={student['secret_code']}")
+            return student
+        except Exception as e:
+            logger.error(f"获取用于展示的学生时出错 (考试 '{exam_id}'): {e}", exc_info=True)
+            return None
+
     @staticmethod
-    def assign_images_to_question(question_id: int, exam_paper: ExamPaper, all_image_files: List[Path]) -> List[Path]:
+    def assign_images_to_question(exam_id: str, question_id: int, student_id: int) -> List[Path]:
         """
-        为特定题目分配图片
+        从数据库为特定学生和题目分配图片路径。
         
         Args:
-            question_id: 题目ID
-            exam_paper: 试卷对象  
-            all_image_files: 所有可用的图片文件列表
+            exam_id: 考试ID。
+            question_id: 题目ID (必须与图片文件名中的题号匹配)。
+            student_id: 学生ID。
             
         Returns:
-            list: 分配给该题目的图片文件路径列表
+            分配给该题目的图片文件绝对路径列表。
         """
-        sorted_questions = sorted(exam_paper.questions, key=lambda q: q.id)
-        
-        # 找到当前题目在排序后列表中的索引
-        current_question_index = None
-        current_question = None
-        for idx, q in enumerate(sorted_questions):
-            if q.id == question_id:
-                current_question_index = idx
-                current_question = q
-                break
-        
-        if current_question_index is None or current_question is None:
-            logger.error(f"未找到题目 ID {question_id}")
-            return []
-        
-        # 如果题目不需要图片，返回空列表
-        if current_question.num_blanks <= 0:
-            return []
-        
-        # 计算当前题目应该使用的图片范围
-        start_index = sum(q.num_blanks for q in sorted_questions[:current_question_index])
-        end_index = start_index + current_question.num_blanks
-        
-        # 检查图片范围是否有效
-        if end_index > len(all_image_files):
-            logger.error(f"题目 {question_id} 需要的图片超出可用范围")
-            return []
-        
-        assigned_images = all_image_files[start_index:end_index]
-        logger.info(f"为题目 {question_id} 分配了 {len(assigned_images)} 张图片")
-        
-        return assigned_images
-    
-    @staticmethod
-    def check_answer_directory(answer_dir: Path) -> bool:
-        """
-        检查答案目录是否存在且不为空
-        
-        Args:
-            answer_dir: 答案目录路径
+        try:
+            exam_paper = get_exam_paper(exam_id=exam_id)
+            if not exam_paper:
+                logger.error(f"获取试卷信息失败: exam_id='{exam_id}'")
+                return []
+            if not exam_paper.img_root_path:
+                logger.error(f"试卷 '{exam_id}' 未配置图片根目录 (img_root_path)。")
+                return []
             
-        Returns:
-            bool: 目录是否有效
-        """
-        if not answer_dir.is_dir():
-            logger.error(f"答案目录不存在: {answer_dir}")
-            return False
-        
-        if not any(answer_dir.iterdir()):
-            logger.error(f"答案目录为空: {answer_dir}")
-            return False
-        
-        return True 
+            img_root = Path(exam_paper.img_root_path).resolve()
+            
+            # 直接查找该题目的图片
+            image_records = list_images_for_question_by_student(
+                exam_id=exam_id,
+                student_id=student_id,
+                question_id=question_id
+            )
+
+            if image_records:
+                image_paths = [img_root / img['img_path'] for img in image_records]
+                existing_image_paths = []
+                for p in image_paths:
+                    if p.is_file():
+                        existing_image_paths.append(p)
+                    else:
+                        logger.warning(f"图片文件在路径上不存在或不是文件，已跳过: {p}")
+                
+                existing_image_paths.sort()
+                return existing_image_paths
+            
+            logger.debug(f"数据库查询：未找到考试='{exam_id}', 学生ID='{student_id}', 题目ID='{question_id}' 对应的图片。")
+            return []
+            
+        except Exception as e:
+            logger.error(f"为题目分配图片时发生严重错误 (exam_id={exam_id}, q_id={question_id}): {e}", exc_info=True)
+            return []

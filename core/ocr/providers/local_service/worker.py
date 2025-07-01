@@ -37,11 +37,9 @@ class OCRWorker:
         self._load_model()
 
     def _load_model(self):
-        """
-        使用标准transformers方法加载OCR模型到当前进程的内存和GPU中。
-        """
+        """使用标准transformers方法加载OCR模型到当前进程的内存和GPU中"""
         try:
-            logger.info(f"[Worker] 开始加载本地OCR模型: {self.model_name}")
+            logger.info(f"[Worker] 加载OCR模型: {self.model_name}")
             start_time = time.time()
             
             device_map = "auto" if torch.cuda.is_available() else "cpu"
@@ -56,7 +54,7 @@ class OCRWorker:
                     attn_implementation="flash_attention_2"
                 )
             except Exception as e:
-                logger.info(f"[Worker] flash_attention_2不可用，使用标准实现: {e}")
+                logger.debug(f"[Worker] flash_attention_2不可用，使用标准实现: {e}")
                 self.model = AutoModelForImageTextToText.from_pretrained(
                     self.model_name,
                     torch_dtype="auto",
@@ -69,9 +67,10 @@ class OCRWorker:
             self.processor = AutoProcessor.from_pretrained(self.model_name)
             
             end_time = time.time()
-            logger.info(f"[Worker] 本地OCR模型加载成功！耗时: {end_time - start_time:.2f} 秒。")
+            logger.info(f"[Worker] 模型加载成功，耗时: {end_time - start_time:.2f}秒")
+                    
         except Exception as e:
-            logger.error(f"[Worker] 本地OCR模型 '{self.model_name}' 加载失败: {e}", exc_info=True)
+            logger.error(f"[Worker] 模型加载失败: {e}", exc_info=True)
             self.model = None
             self.processor = None
             self.tokenizer = None
@@ -178,59 +177,51 @@ class OCRWorker:
             return "解析模型返回结果时出错。"
 
     def run(self):
-        """
-        启动工作循环，持续从任务队列获取任务并处理。
-        """
+        """启动工作循环，持续从任务队列获取任务并处理"""
         if not self.model:
-            logger.error("[Worker] 模型未能成功加载，工作进程无法启动。")
+            logger.error("[Worker] 模型未能成功加载，工作进程无法启动")
             return
 
-        logger.info("[Worker] OCR工作进程已启动，等待任务...")
+        logger.info("[Worker] OCR工作进程已启动")
         task_count = 0
         
         while True:
             try:
                 task = self.task_queue.get()
                 if task is None:
-                    logger.info("[Worker] 收到停止信号，正在关闭。")
+                    logger.info("[Worker] 收到停止信号，正在关闭")
                     break
 
                 task_id, image_uri, prompt = task
                 task_count += 1
-                logger.info(f"[Worker] 收到任务 {task_id}（第{task_count}个任务），正在处理图片。")
 
                 # 统一的识别方法
                 try:
+                    logger.info(f"[Worker] 开始识别任务 {task_id}")
                     parsed_text = self._recognize_image(image_uri, prompt)
-                    logger.info(f"[Worker] 任务 {task_id} 处理完成。")
                     self.result_queue.put((task_id, parsed_text))
                 except Exception as recognition_error:
-                    logger.error(f"[Worker] 任务 {task_id} 识别失败: {recognition_error}", exc_info=True)
+                    logger.error(f"[Worker] 任务 {task_id} 识别失败: {recognition_error}")
                     self.result_queue.put((task_id, f"识别过程发生错误: {recognition_error}"))
 
-                # 强制清理显存和内存
+                # 清理显存和内存
                 try:
                     if torch.cuda.is_available():
                         torch.cuda.empty_cache()
-                        # 获取GPU内存使用情况
-                        memory_allocated = torch.cuda.memory_allocated() / 1024**3  # GB
-                        memory_reserved = torch.cuda.memory_reserved() / 1024**3   # GB
-                        logger.debug(f"[Worker] 任务完成后GPU内存: 已分配 {memory_allocated:.2f}GB, 已保留 {memory_reserved:.2f}GB")
                     gc.collect()
                 except Exception as memory_error:
-                    logger.warning(f"[Worker] 内存清理时出现警告: {memory_error}")
+                    logger.warning(f"[Worker] 内存清理警告: {memory_error}")
 
             except Exception as e:
-                logger.error(f"[Worker] 处理任务时发生未知错误: {e}", exc_info=True)
+                logger.error(f"[Worker] 处理任务时发生错误: {e}", exc_info=True)
                 if 'task_id' in locals():
                     try:
                         self.result_queue.put((task_id, f"工作进程发生错误: {e}"))
                     except Exception as queue_error:
-                        logger.error(f"[Worker] 无法将错误结果放入队列: {queue_error}", exc_info=True)
-                        # 如果连队列都无法使用，可能进程即将崩溃
+                        logger.error(f"[Worker] 无法将错误结果放入队列: {queue_error}")
                         break
         
-        logger.info(f"[Worker] 工作进程已停止，共处理了 {task_count} 个任务。")
+        logger.info(f"[Worker] 工作进程已停止，共处理了 {task_count} 个任务")
 
 
 def start_worker(model_name: str, task_queue: Queue, result_queue: Queue):

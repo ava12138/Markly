@@ -19,8 +19,9 @@
 - **准确率提升**：显著改善对数学公式和复杂答案的识别效果
 
 ### 🔧 灵活的模块化架构
-- **可插拔OCR模块**：支持本地模型（Qwen2-VL）和云端API两种模式
-- **多样化评分器**：支持API调用、本地推理、curl命令等多种评分方式
+- **可插拔OCR模块**：支持本地模型（Qwen2-VL）、云端API和vLLM服务三种模式
+- **多样化评分器**：支持API调用、本地推理、curl命令、vLLM服务等多种评分方式
+- **前后端分离架构**：支持vLLM服务器端部署，避免GPU重复加载
 - **扩展性设计**：便于接入新的模型和评分方法
 
 ### 📐 智能LaTeX格式化
@@ -54,12 +55,14 @@ xm/
 │   │   │   ├── service.py     # 服务生命周期管理
 │   │   │   └── worker.py      # 后台工作进程
 │   │   ├── api_ocr.py        # 云端API模式OCR
+│   │   ├── vllm_ocr.py       # vLLM服务OCR（NanoOCR等）
 │   │   └── base.py           # OCR基类定义
 │   │
 │   ├── 🎓 graders/           # LLM评分模块
 │   │   ├── api_grader.py     # API方式评分
 │   │   ├── curl_grader.py    # Curl命令评分
 │   │   ├── local_grader.py   # 本地模型评分
+│   │   ├── vllm_grader.py    # vLLM服务评分
 │   │   └── base.py           # 评分器基类
 │   │
 │   ├── 💭 prompts.py         # 智能提示词管理
@@ -83,9 +86,8 @@ xm/
 │   └── *_grading_*.json     # 批改结果文件
 │
 ├── 🔧 pages/                 # Streamlit多页面
-│   └── 1_试卷录入.py         # 试卷录入界面
-│
-└── 🤖 models/                # 本地模型存储目录
+    └── 1_试卷录入.py         # 试卷录入界面
+
 ```
 
 ## 🚀 快速开始
@@ -114,6 +116,15 @@ API_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
 
 # 本地OCR模型配置（可选）
 OCR_MODEL_NAME="prithivMLmods/Qwen2-VL-OCR-2B-Instruct"
+
+# vLLM服务配置（推荐生产环境使用）
+VLLM_OCR_BASE_URL="http://your-server-ip:8000/v1"           # vLLM OCR服务地址
+VLLM_OCR_MODEL_NAME="nanonets/Nanonets-OCR-s"              # NanoOCR模型名称
+VLLM_OCR_API_KEY="123"                                      # vLLM API密钥（可选）
+
+VLLM_GRADER_BASE_URL="http://your-server-ip:8001/v1"       # vLLM阅卷服务地址
+VLLM_GRADER_MODEL_NAME="deepseek-ai/deepseek-r1-distill-llama-70b"  # 阅卷模型名称
+VLLM_GRADER_API_KEY="123"                                   # vLLM API密钥（可选）
 
 # UI界面参数配置（可选，所有参数都有默认值）
 # 文本区域高度配置
@@ -171,8 +182,12 @@ streamlit run 智慧阅卷.py --server.address 0.0.0.0 --server.port 8501
 ### 5. 使用流程
 
 1. **选择试卷模板**：在侧边栏选择要批改的试卷
-2. **配置识别模式**：选择OCR识别方式（本地/API）
-3. **选择评分模式**：选择LLM评分方式
+2. **配置识别模式**：选择OCR识别方式（本地/API/vLLM）
+   - **本地模式**：使用本地GPU运行Qwen2-VL模型
+   - **API模式**：调用阿里云等云端服务
+   - **vLLM模式**：使用服务器端部署的NanoOCR（推荐）
+3. **选择评分模式**：选择LLM评分方式（API/本地/vLLM）
+   - **vLLM模式**：使用服务器端部署的大语言模型（推荐）
 4. **开始识别**：点击"开始识别"按钮自动处理所有答卷图片
 5. **审核结果**：在主界面查看和编辑识别结果
 6. **批量评分**：点击"开始批量阅卷"获得最终评分
@@ -196,6 +211,8 @@ streamlit run 智慧阅卷.py --server.address 0.0.0.0 --server.port 8501
 
 ### 云端服务
 - **阿里云灵积** - API模式OCR和评分
+- **vLLM** - 高性能模型服务部署（推荐）
+- **OpenAI Compatible API** - 统一的API接口标准
 - **HTTP/HTTPX** - API通信协议
 
 ### 数据处理
@@ -364,5 +381,6 @@ ps aux | grep python
 > 📧 如需技术支持或商业合作，请通过GitHub Issues联系。
 
 > 🌟 如果这个项目对您有帮助，欢迎给个Star支持！
+
 
 

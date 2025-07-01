@@ -2,8 +2,8 @@
 定义智能阅卷器的抽象基类
 """
 from abc import ABC, abstractmethod
-from typing import List
-from core.schemas import Question, GradingResult
+from typing import List, Tuple
+from core.schemas import Question
 
 class BaseGrader(ABC):
     """
@@ -15,16 +15,19 @@ class BaseGrader(ABC):
     def grade_batch(
         self, 
         questions: List[Question], 
-        student_answers: List[str]
-    ) -> List[GradingResult]:
+        student_answers: List[str],
+        on_progress: callable = None
+    ) -> List[Tuple[int, float, str]]:
         """
-        对一批题目和答案进行阅卷。
-
+        批量阅卷
+        
         Args:
-            questions (List[Question]): 问题对象的列表。
-            student_answers (List[str]): 学生作答文本的列表，与问题列表一一对应。
-
+            questions (List[Question]): 问题列表
+            student_answers (List[str]): 学生答案列表
+            on_progress (callable): 进度回调函数
+            
         Returns:
-            List[GradingResult]: 包含每道题阅卷结果的列表。
+            List[Tuple[int, float, str]]: 包含每道题阅卷结果的列表。
+            每个元组包含: (question_id, score, rationale)
         """
         pass 

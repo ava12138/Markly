@@ -111,7 +111,7 @@ def extract_ocr_from_images():
         print("Nanonets-OCR-s模型加载完成（未使用flash_attention_2）")
     
     # 获取所有jpg图片文件
-    pic_dir = "/home/lzx/lib/ocr/data/pic"
+    pic_dir = "/home/lzx/lib/xm/data"
     jpg_files = glob.glob(os.path.join(pic_dir, "*.jpg"))
     jpg_files.sort()  # 按文件名从小到大排序
     

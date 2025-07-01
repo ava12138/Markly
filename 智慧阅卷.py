@@ -1,125 +1,335 @@
 import streamlit as st
 import logging
 from pathlib import Path
-import time
+import sys
+from typing import Dict, List, Tuple
+from PIL import Image
+
 from dotenv import load_dotenv
 
 # 首先加载环境变量
 project_root = Path(__file__).parent
 load_dotenv(project_root / ".env")
 
-import sys
-sys.path.insert(0, str(project_root))
+# 将项目根目录添加到Python路径
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
 
+from core.ocr import perform_ocr
+from core.db import upsert_ocr_result, upsert_grade_result
+from core.schemas import ExamPaper, OcrResult, Question
+from core.graders import perform_grade
 from utils.config_manager import ConfigManager
 from utils.session_manager import SessionManager
-from utils.ui_components import UIComponents
+from ui import GradingUIComponents as UIComponents
 from core.batch_processor import BatchProcessor
+from utils.image_manager import ImageManager
 
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-# 设置页面配置
-icon_path = project_root / "data" / "a3-2jdxhblue.png"
-st.set_page_config(page_title="智慧阅卷", layout="wide", page_icon=icon_path)
-
-class GradingApp:
-    """智慧阅卷应用主类"""
-    
-    def __init__(self):
-        """初始化应用"""
-        self.project_root = project_root
-        self.config_manager = ConfigManager(project_root)
-        self.batch_processor = BatchProcessor(project_root)
-        self.ui_components = UIComponents(project_root)
-    
-    def run_recognition_with_ui(self, exam_paper, ocr_mode):
-        """运行OCR识别并显示进度"""
-        st.toast("开始自动识别...")
-        overall_progress = st.progress(0, text="正在准备识别...")
-
+def run_single_recognition(exam_paper: ExamPaper, student: Dict, question: Question, ocr_mode: str):
+    """单题识别流程"""
+    with st.spinner(f"正在识别题目 {question.id}..."):
         try:
-            def progress_callback(percentage, text):
-                overall_progress.progress(percentage, text=text)
+            image_paths = ImageManager.assign_images_to_question(exam_paper.id, question.id, student['id'])
+            if not image_paths:
+                st.warning(f"题目 {question.id} 没有分配到图片")
+                return
             
-            self.batch_processor.run_auto_recognition(
-                exam_paper, ocr_mode, on_progress=progress_callback
-            )
+            ocr_texts_for_question = []
+            for img_path in image_paths:
+                if not img_path.exists():
+                    logger.warning(f"图片不存在: {img_path}")
+                    continue
+                
+                # 读取图片并处理
+                image = Image.open(img_path)
+                
+                # 进行OCR识别
+                ocr_text = perform_ocr(image, ocr_mode, question_type=question.question_type)
+                ocr_texts_for_question.append(ocr_text)
+                
+                # 关闭图片资源
+                image.close()
             
-        except Exception as e:
-            logger.error(f"自动化OCR处理失败: {e}", exc_info=True)
-            st.error(f"自动化OCR处理过程中发生错误: {e}")
-        finally:
-            overall_progress.empty()
-            st.toast("所有图片识别完成！")
-            time.sleep(1)
-            st.rerun()
-    
-    def run_grading_with_ui(self, exam_paper, grader_mode):
-        """运行批量阅卷并显示进度"""
-        progress_bar = st.progress(0, text="准备开始阅卷...")
-        
-        def progress_callback(percentage, text):
-            progress_bar.progress(percentage, text=text)
-
-        try:
-            results = self.batch_processor.run_batch_grading(
-                exam_paper, grader_mode, on_progress=progress_callback
-            )
+            # 第一阶段保存：识别完成后立即保存到数据库
+            final_text = "; ".join(filter(None, ocr_texts_for_question))
+            result_obj = OcrResult(exam_id=exam_paper.id, student_id=student['id'], question_id=question.id, recognized_text=final_text)
+            upsert_ocr_result(result_obj)
             
-            progress_bar.progress(1.0, text="阅卷完成！结果已保存。")
-            st.success(f"批量阅卷完成！共处理 {len(results)} 道题目")
+            # 更新session state
+            session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
+            st.session_state[session_key] = final_text
             
-            time.sleep(1)
-            # 清空进度条后刷新页面以显示批阅结果
-            progress_bar.empty()
+            st.toast(f"题目 {question.id} 识别完成！")
             st.rerun()
             
         except Exception as e:
-            logger.error(f"批量阅卷失败: {e}", exc_info=True)
-            st.error(f"批量阅卷过程中发生错误: {e}")
-            progress_bar.empty()
+            logger.error(f"单题识别失败 - 题目 {question.id}: {e}", exc_info=True)
+            st.error(f"题目 {question.id} 识别失败: {e}")
+
+def run_single_grading(exam_paper: ExamPaper, student: Dict, question: Question, grader_mode: str):
+    """单题阅卷流程"""
+    with st.spinner(f"正在阅卷题目 {question.id}..."):
+        try:
+            # 获取答案文本
+            session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
+            answer_text = st.session_state.get(session_key, "")
+            
+            if not answer_text or not answer_text.strip():
+                st.warning(f"题目 {question.id} 没有答案内容，请先进行识别")
+                return
+            
+            # 第二阶段保存：阅卷前先保存用户修正过的OCR内容到数据库
+            ocr_result = OcrResult(
+                exam_id=exam_paper.id, 
+                student_id=student['id'], 
+                question_id=question.id, 
+                recognized_text=answer_text
+            )
+            upsert_ocr_result(ocr_result)
+            logger.info(f"单题阅卷前保存修正内容: 学生{student['id']}, 题目{question.id}")
+
+            # 执行单题阅卷
+            grade_results = perform_grade([question], [answer_text], grader_mode, exam_paper.id, student['id'])
+            
+            if grade_results:
+                grade_result = grade_results[0]
+                # 保存到数据库
+                upsert_grade_result(grade_result)
+                
+                # 更新session state
+                st.session_state[SessionManager.get_score_key(student['id'], grade_result.question_id)] = grade_result.score
+                st.session_state[SessionManager.get_comment_key(student['id'], grade_result.question_id)] = grade_result.grader_comment
+                
+                st.toast(f"题目 {question.id} 阅卷完成！得分: {grade_result.score}/{question.score}")
+                st.rerun()
+            
+        except Exception as e:
+            logger.error(f"单题阅卷失败 - 题目 {question.id}: {e}", exc_info=True)
+            st.error(f"题目 {question.id} 阅卷失败: {e}")
+
+def collect_answers_from_state(exam_paper: ExamPaper, student_id: int) -> Tuple[List[Question], List[str]]:
+    """从 st.session_state 中为指定学生收集所有题目的答案。"""
+    questions_to_grade, student_answers = [], []
+    for q in exam_paper.questions:
+        session_key = SessionManager.get_editable_ocr_text_key(student_id, q.id)
+        answer_text = st.session_state.get(session_key)
+        if answer_text:
+            questions_to_grade.append(q)
+            student_answers.append(answer_text)
+    return questions_to_grade, student_answers
+
+def run_recognition_with_ui(exam_paper: ExamPaper, student: Dict, ocr_mode: str):
+    """带有UI交互的识别流程，直接调用OCR服务。"""
+    st.toast("开始识别当前学生的答题卡...")
+    progress_bar = st.progress(0, "准备开始...")
     
-    def display_main_page(self):
-        """显示主页面"""
-        st.markdown("<h1 style='text-align: center;'>成人高考理科智慧阅卷</h1>", unsafe_allow_html=True)
+    if not exam_paper.img_root_path or not Path(exam_paper.img_root_path).exists():
+        st.error("试卷的图片根目录未配置或无效，无法进行识别。")
+        progress_bar.empty()
+        return
         
-        # 检查环境配置
-        missing_vars = self.config_manager.get_missing_vars()
-        if missing_vars:
-            self.ui_components.display_env_config_warning(missing_vars)
-        
-        # 初始化会话状态 - 使用统一的初始化方法
-        SessionManager.initialize_unified_session_state(self.project_root)
+    questions_to_process = exam_paper.questions
+    total_questions = len(questions_to_process)
+                                                                                                
+    images_found_for_student = False
+    for i, question in enumerate(questions_to_process):
+        progress_text = f"正在识别题目 {question.id} ({i+1}/{total_questions})"
+        progress_bar.progress((i + 1) / total_questions, progress_text)
 
-        # 创建侧边栏并获取配置
-        selected_paper, ocr_mode, grader_mode, start_recognition = self.ui_components.create_sidebar()
-
-        if not selected_paper:
-            st.info("请在左侧面板选择一个试卷模板以开始。")
-            st.stop()
+        image_paths = ImageManager.assign_images_to_question(exam_paper.id, question.id, student['id'])
+        if not image_paths:
+            logger.info(f"学生 {student['id']} 的题目 {question.id} 没有分配到图片。")
+            continue
         
-        # 处理开始识别按钮
-        if start_recognition:
-            self.run_recognition_with_ui(selected_paper, ocr_mode)
+        images_found_for_student = True
+        ocr_texts_for_question = []
+        for img_path in image_paths:
+            try:
+                if not img_path.exists():
+                    logger.warning(f"图片不存在: {img_path}")
+                    continue
+                
+                # 读取图片并处理
+                image = Image.open(img_path)
+                
+                # 进行OCR识别
+                ocr_text = perform_ocr(image, ocr_mode, question_type=question.question_type)
+                ocr_texts_for_question.append(ocr_text)
+                
+                # 关闭图片资源
+                image.close()
+            except Exception as e:
+                logger.error(f"处理图片 {img_path} 出错: {e}", exc_info=True)
+                st.error(f"处理图片 {img_path.name} 时发生错误。")
         
-        # 显示题目UI
-        sorted_questions = sorted(selected_paper.questions, key=lambda q: q.id)
-        for question in sorted_questions:
-            SessionManager.get_question_state(question.id)  # 确保所有问题的状态都被初始化
-            self.ui_components.display_question_ui(question)
+        final_text = "; ".join(filter(None, ocr_texts_for_question))
+        result_obj = OcrResult(exam_id=exam_paper.id, student_id=student['id'], question_id=question.id, recognized_text=final_text)
+        upsert_ocr_result(result_obj)
+        
+        session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
+        st.session_state[session_key] = final_text
 
-        # 显示阅卷按钮（如果有识别结果）
-        if any(st.session_state.get(f"edited_text_{q.id}") for q in selected_paper.questions):
-            if self.ui_components.display_grading_button(selected_paper):
-                st.toast("开始阅卷...")
-                self.run_grading_with_ui(selected_paper, grader_mode)
-                st.toast("阅卷完成！")
+    progress_bar.empty()
+    if not images_found_for_student:
+        st.warning(f"学生 {student.get('name', student['id'])} 没有任何关联的答题卡图片，跳过识别。")
+    else:
+        st.success("识别完成！请检查识别结果，可手动修改。")
+
+def run_grading_with_ui(exam_paper: ExamPaper, grader_mode: str):
+    """带有UI交互的阅卷流程, 直接编排业务逻辑。"""
+    student = st.session_state.get('selected_student')
+    if not student:
+        st.warning("请先选择一个学生。")
+        return
+
+    with st.spinner("正在调用大模型进行评分，请稍候..."):
+        try:
+            questions_to_grade, student_answers = collect_answers_from_state(exam_paper, student['id'])
+            if not questions_to_grade:
+                st.warning("没有可供评分的有效答案。")
+                return
+
+            # 第二阶段保存：在阅卷前先保存用户修正过的OCR内容到数据库
+            st.toast("正在保存修正后的识别内容...")
+            for question in questions_to_grade:
+                session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
+                modified_text = st.session_state.get(session_key, "")
+                if modified_text:
+                    ocr_result = OcrResult(
+                        exam_id=exam_paper.id, 
+                        student_id=student['id'], 
+                        question_id=question.id, 
+                        recognized_text=modified_text
+                    )
+                    upsert_ocr_result(ocr_result)
+                    logger.info(f"保存修正后的OCR内容: 学生{student['id']}, 题目{question.id}")
+
+            # 使用封装后的 perform_grade 函数
+            grade_results = perform_grade(questions_to_grade, student_answers, grader_mode, exam_paper.id, student['id'])
+            
+            # 保存评分结果到数据库和会话状态
+            for grade_result in grade_results:
+                upsert_grade_result(grade_result)
+                st.session_state[SessionManager.get_score_key(student['id'], grade_result.question_id)] = grade_result.score
+                st.session_state[SessionManager.get_comment_key(student['id'], grade_result.question_id)] = grade_result.grader_comment
+            
+            st.toast("阅卷完成！")
+            st.rerun()
+        except Exception as e:
+            logger.error(f"UI阅卷过程中出错: {e}", exc_info=True)
+            st.error(f"阅卷失败: {e}")
+
+
+
+def initialize_app_state(project_root: Path):
+    """初始化应用状态和配置"""
+    # 页面配置
+    icon_path = project_root / "data" / "a3-2jdxhblue.png"
+    st.set_page_config(page_title="智慧阅卷", layout="wide", page_icon=icon_path)
     
-    def run(self):
-        """运行应用"""
-        self.display_main_page()
+    st.markdown("<h1 style='text-align: center;'>成人高考理科智慧阅卷</h1>", unsafe_allow_html=True)
+    
+    # 初始化管理器
+    config_manager = ConfigManager(project_root)
+    ui_components = UIComponents(project_root)
+    
+    # 应用自定义CSS样式
+    ui_components._apply_custom_css()
+    
+    # 检查环境变量
+    missing_vars = config_manager.get_missing_vars()
+    if missing_vars:
+        ui_components.display_env_config_warning(missing_vars)
+    
+    # 初始化会话状态
+    SessionManager.initialize_unified_session_state(project_root)
+    
+    return config_manager, ui_components
+
+def setup_sidebar_and_student_selection(ui_components):
+    """设置侧边栏和学生选择"""
+    selected_paper, ocr_mode, grader_mode = ui_components.create_sidebar_without_action()
+    ui_components.display_sidebar_student_selector()
+    start_recognition = ui_components.create_action_section_only(selected_paper)
+    
+    return selected_paper, ocr_mode, grader_mode, start_recognition
+
+def get_or_select_display_student(selected_paper):
+    """获取或选择要显示的学生"""
+    if not selected_paper:
+        st.info("请在左侧面板选择一个试卷模板以开始。")
+        st.stop()
+    
+    # 决定展示哪个学生
+    if not st.session_state.get('selected_student'):
+        # 默认展示第一个学生
+        display_student = ImageManager.get_display_student(selected_paper.id)
+        if not display_student:
+            st.warning("数据库中没有找到与该试卷关联的学生作答记录。请先执行图片扫描与入库操作。")
+            return None
+        st.session_state.selected_student = display_student
+        SessionManager.load_student_results_to_state(selected_paper.id, display_student['id'])
+        logger.info(f"自动选择第一个学生: ID={display_student['id']}, SecretCode={display_student['secret_code']}")
+    else:
+        display_student = st.session_state.selected_student
+
+    return display_student
+
+def handle_batch_recognition(selected_paper, display_student, ocr_mode, start_recognition):
+    """处理批量识别操作"""
+    if start_recognition:
+        run_recognition_with_ui(selected_paper, display_student, ocr_mode)
+
+def process_questions_and_single_operations(selected_paper, display_student, ocr_mode, grader_mode, ui_components):
+    """处理题目显示和单题操作"""
+    sorted_questions = sorted(selected_paper.questions, key=lambda q: q.id)
+    for question in sorted_questions:
+        ui_components.display_question_ui(question, display_student)
+        
+        # 使用UI组件处理单题操作
+        operation_type, operation_question = ui_components.handle_single_question_operations(
+            question, display_student, selected_paper, ocr_mode, grader_mode
+        )
+        
+        if operation_type == 'single_ocr':
+            run_single_recognition(selected_paper, display_student, operation_question, ocr_mode)
+        elif operation_type == 'single_grade':
+            run_single_grading(selected_paper, display_student, operation_question, grader_mode)
+    
+    return sorted_questions
+
+def handle_batch_grading(selected_paper, display_student, grader_mode, sorted_questions, ui_components):
+    """处理批量阅卷操作"""
+    if ui_components.check_and_display_batch_grading_button(selected_paper, display_student, sorted_questions):
+        run_grading_with_ui(selected_paper, grader_mode)
+
+def display_main_page():
+    """显示主页面 - 重构后的主函数"""
+    # 1. 初始化应用状态
+    config_manager, ui_components = initialize_app_state(project_root)
+    
+    # 2. 设置侧边栏和学生选择
+    selected_paper, ocr_mode, grader_mode, start_recognition = setup_sidebar_and_student_selection(ui_components)
+    
+    # 3. 获取要显示的学生
+    display_student = get_or_select_display_student(selected_paper)
+    if not display_student:
+        return
+    
+    # 4. 显示学生和试卷信息
+    ui_components.display_student_and_paper_info(selected_paper, display_student)
+    
+    # 5. 处理批量识别
+    handle_batch_recognition(selected_paper, display_student, ocr_mode, start_recognition)
+    
+    # 6. 处理题目显示和单题操作
+    sorted_questions = process_questions_and_single_operations(selected_paper, display_student, ocr_mode, grader_mode, ui_components)
+    
+    # 7. 处理批量阅卷
+    handle_batch_grading(selected_paper, display_student, grader_mode, sorted_questions, ui_components)
 
 if __name__ == "__main__":
-    app = GradingApp()
-    app.run() 
+    display_main_page() 

@@ -2,26 +2,29 @@
 文本布局检测模块
 使用 surya-ocr 模型实现文本行检测和裁剪功能。
 """
-import streamlit as st
 import logging
 from typing import List
 from PIL import Image
+from functools import lru_cache
 
-# 尝试导入 surya 库，如果失败则给出提示
+# 尝试导入 surya 库，如果失败则在日志中记录错误，并让上层调用者处理异常
 try:
     from surya.detection import batch_text_detection
     from surya.model.detection.segformer import load_model, load_processor
-except ImportError:
-    st.error("关键库 'surya-ocr' 未安装。请通过 'pip install surya-ocr' 进行安装。")
-    st.stop()
+except ImportError as e:
+    logging.error("关键库 'surya-ocr' 未安装或导入失败。请通过 'pip install surya-ocr' 进行安装。")
+    # 向上抛出异常，让调用者决定如何处理
+    raise ImportError("surya-ocr 库不可用，无法进行布局检测。") from e
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-@st.cache_resource
+@lru_cache(maxsize=1)
 def get_layout_detection_model():
     """
     加载并缓存 surya 文本检测模型和处理器。
+    使用 functools.lru_cache 替代 st.cache_resource，以移除对streamlit的依赖。
     """
     try:
         logger.info("正在加载布局检测模型 (surya-ocr)...")
@@ -31,8 +34,8 @@ def get_layout_detection_model():
         return model, processor
     except Exception as e:
         logger.error(f"布局检测模型加载失败: {e}", exc_info=True)
-        st.error(f"关键错误：无法加载布局检测模型。错误：{e}")
-        return None, None
+        # 向上抛出异常，而不是使用 st.error
+        raise RuntimeError(f"关键错误：无法加载布局检测模型。错误：{e}") from e
 
 class LayoutDetector:
     """
@@ -77,5 +80,5 @@ class LayoutDetector:
 
         except Exception as e:
             logger.error(f"布局检测过程中发生错误: {e}", exc_info=True)
-            st.error(f"布局检测失败: {e}")
-            return [] 
+            # 同样，向上抛出异常
+            raise RuntimeError(f"布局检测失败: {e}") from e 

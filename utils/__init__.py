@@ -13,7 +13,9 @@ from core.schemas import ExamPaper
 
 def load_exam_paper(paper_path: str) -> Optional[ExamPaper]:
     """
-    从JSON文件加载试卷配置
+    从JSON文件加载试卷配置。
+    
+    @deprecated: 此函数用于从旧的JSON文件格式加载。新代码应优先使用 `core.db.get_exam_paper` 从数据库加载。
     
     Args:
         paper_path: 试卷文件路径
@@ -36,7 +38,9 @@ def load_exam_paper(paper_path: str) -> Optional[ExamPaper]:
 
 def save_exam_paper(exam_paper: ExamPaper, paper_path: str) -> bool:
     """
-    保存试卷配置到JSON文件
+    保存试卷配置到JSON文件。
+
+    @deprecated: 此函数用于将试卷备份为JSON。新代码应优先使用 `core.db.save_exam_paper` 保存到数据库。
     
     Args:
         exam_paper: 试卷对象
@@ -60,45 +64,7 @@ def save_exam_paper(exam_paper: ExamPaper, paper_path: str) -> bool:
         return False
 
 
-def format_processing_time(seconds: float) -> str:
-    """
-    格式化处理时间
-    
-    Args:
-        seconds: 秒数
-        
-    Returns:
-        格式化的时间字符串
-    """
-    if seconds < 60:
-        return f"{seconds:.1f}秒"
-    elif seconds < 3600:
-        minutes = seconds / 60
-        return f"{minutes:.1f}分钟"
-    else:
-        hours = seconds / 3600
-        return f"{hours:.1f}小时"
-
-
-def calculate_accuracy_rate(total_questions: int, correct_questions: int) -> float:
-    """
-    计算准确率
-    
-    Args:
-        total_questions: 总题目数
-        correct_questions: 正确题目数
-        
-    Returns:
-        准确率（0-1之间的小数）
-    """
-    if total_questions == 0:
-        return 0.0
-    return correct_questions / total_questions
-
-
 __all__ = [
     "load_exam_paper",
-    "save_exam_paper", 
-    "format_processing_time",
-    "calculate_accuracy_rate"
+    "save_exam_paper",
 ] 

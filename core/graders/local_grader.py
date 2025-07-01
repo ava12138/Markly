@@ -2,9 +2,9 @@
 使用本地70B大模型进行阅卷的实现（模板）
 """
 import logging
-from typing import List
+from typing import List, Tuple
 
-from core.schemas import Question, GradingResult
+from core.schemas import Question
 from .base import BaseGrader
 
 logging.basicConfig(level=logging.INFO)
@@ -37,10 +37,11 @@ class LocalGrader(BaseGrader):
         raise NotImplementedError("本地模型加载逻辑尚未实现。")
 
     def grade_batch(
-        self, 
-        questions: List[Question], 
-        student_answers: List[str]
-    ) -> List[GradingResult]:
+        self,
+        questions: List[Question],
+        student_answers: List[str],
+        on_progress: callable = None,
+    ) -> List[Tuple[int, float, str]]:
         """
         使用本地模型对一批题目进行阅卷。
         """
@@ -48,14 +49,8 @@ class LocalGrader(BaseGrader):
         # 您需要在这里实现构建prompt、调用模型、解析结果的完整逻辑。
         # 这里返回一个空的失败结果作为占位符。
         results = []
-        for q, ans in zip(questions, student_answers):
-            results.append(GradingResult(
-                question_id=q.id,
-                student_answer=ans,
-                score=0.0,
-                max_score=q.score,
-                rationale="错误：本地阅卷功能尚未实现。"
-            ))
+        for question, student_answer in zip(questions, student_answers):
+            results.append((question.id, 0.0, "错误：本地阅卷功能尚未实现。"))
         
         raise NotImplementedError("本地阅卷的批量处理逻辑尚未实现。")
         return results 

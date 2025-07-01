@@ -1,0 +1,117 @@
+"""
+core.db 包
+提供一个统一的、高层次的数据库访问接口。
+
+该包的目的是将应用程序的其余部分（尤其是UI和页面逻辑）与底层的数据库实现完全隔离。
+所有数据库操作都应通过此处导出的函数进行。
+
+设计原则:
+1.  **统一入口**: 所有 repo 模块的功能都通过 `core.db` 统一导出。
+2.  **依赖隔离**: `pages` 或 `ui` 层的代码应该只 `import core.db`，绝不能直接导入
+    `core.db.manager` 或任何特定的 `repo` 文件。
+3.  **清晰命名**: 函数名清晰地描述其业务功能 (e.g., `save_exam_paper`, `list_students`)。
+"""
+import os
+from pathlib import Path
+
+# --- 数据库文件路径配置 ---
+# 默认为 /data/lzx/db/exam_data.db，可以通过环境变量覆盖
+DB_PATH_STR = os.environ.get("EXAM_DB_PATH", "/data/lzx/db/exam_data.db")
+DB_PATH = Path(DB_PATH_STR)
+
+
+# --- 从各个 repo 模块导入功能 ---
+# 这样，调用方只需 `from core.db import ...`
+from .manager import DatabaseManager
+
+from .exam_repo import (
+    save_exam_paper,
+    get_exam_paper,
+    list_exam_papers,
+    exam_exists,
+)
+from .image_repo import (
+    scan_and_insert_images,
+    list_images_by_exam,
+    list_images_for_question_by_student,
+    list_images_by_student,
+    get_student_question_image,
+    insert_image_record,
+)
+from .result_repo import (
+    upsert_ocr_result,
+    upsert_grade_result,
+    calculate_and_update_student_total_score,
+    get_average_score_for_question,
+    get_ocr_results_for_student,
+    get_grade_result,
+)
+from .student_repo import (
+    create_student_if_not_exists,
+    list_students,
+    get_student_by_secret_code,
+    get_student_by_id,
+    update_student_total_score,
+    get_student_total_score,
+    count_students_per_exam,
+    get_average_total_score_for_exam,
+)
+from .misc_repo import (
+    initialize_database,
+    clear_exam_data,
+    get_database_stats,
+    deduplicate_images_for_exam,
+)
+from .question_repo import (
+    list_questions_by_exam,
+    delete_questions_by_exam,
+)
+
+# --- 统一导出所有公共 API ---
+__all__ = [
+    # --- 全局配置 ---
+    "DB_PATH",
+    "DatabaseManager", # 仅在极少数高级场景下由 core 内部其他模块使用
+
+    # --- 考试管理 (exam_repo) ---
+    "save_exam_paper",
+    "get_exam_paper",
+    "list_exam_papers",
+    "exam_exists",
+
+    # --- 问题管理 (question_repo) ---
+    "list_questions_by_exam",
+    "delete_questions_by_exam",
+
+    # --- 学生管理 (student_repo) ---
+    "create_student_if_not_exists",
+    "list_students",
+    "get_student_by_secret_code",
+    "get_student_by_id",
+    "update_student_total_score",
+    "get_student_total_score",
+    "count_students_per_exam",
+    "get_average_total_score_for_exam",
+
+    # --- 图片管理 (image_repo) ---
+    "scan_and_insert_images",
+    "list_images_by_exam",
+    "list_images_for_question_by_student",
+    "list_images_by_student",
+    "get_student_question_image",
+    "insert_image_record",
+
+    # --- 结果管理 (result_repo) ---
+    "upsert_ocr_result",
+    "upsert_grade_result",
+    "calculate_and_update_student_total_score",
+    "get_average_score_for_question",
+    "get_ocr_results_for_student",
+    "get_grade_result",
+
+    # --- 其他/通用 (misc_repo) ---
+    "initialize_database",
+    "clear_exam_data",
+    "get_database_stats",
+    "deduplicate_images_for_exam",
+] 

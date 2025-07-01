@@ -46,7 +46,6 @@ class ConfigManager:
         cached_mtime = cache_data.get('env_file_mtime', 0)
         
         if current_mtime != cached_mtime:
-            logger.info(f".env文件已修改，重新加载配置")
             return True
         
         return False
@@ -72,24 +71,22 @@ class ConfigManager:
         
         # 重新加载.env文件
         load_dotenv(self.env_file, override=True)
-        if should_reload:
-            logger.info("重新加载了.env文件")
         
         env_values = {
             "DASHSCOPE_API_KEY": os.getenv("DASHSCOPE_API_KEY"),
             "API_URL": os.getenv("API_URL"),
             "OCR_MODEL_NAME": os.getenv("OCR_MODEL_NAME"),
-            "GRADE_MODEL_NAME": os.getenv("GRADE_MODEL_NAME")
+            "GRADE_MODEL_NAME": os.getenv("GRADE_MODEL_NAME"),
+            # vLLM相关配置
+            "VLLM_OCR_BASE_URL": os.getenv("VLLM_OCR_BASE_URL"),
+            "VLLM_OCR_MODEL_NAME": os.getenv("VLLM_OCR_MODEL_NAME"),
+            "VLLM_GRADER_BASE_URL": os.getenv("VLLM_GRADER_BASE_URL"),
+            "VLLM_GRADER_MODEL_NAME": os.getenv("VLLM_GRADER_MODEL_NAME")
         }
         
         env_status = {key: bool(value) for key, value in env_values.items()}
         
-        # 记录日志
-        if should_reload or st.session_state.get('env_config_cache_data') is None:
-            logger.info(f"环境变量配置状态: {env_status}")
-            logger.info(f"当前环境变量值: {env_values}")
-        
-        # 缓存结果，包含时间戳和文件修改时间
+        # 缓存结果
         result = (env_status, env_values)
         st.session_state.env_config_cache_data = {
             'result': result,
@@ -117,4 +114,23 @@ class ConfigManager:
             bool: 所有环境变量是否都已配置
         """
         env_status, _ = self.check_env_config()
-        return all(env_status.values()) 
+        return all(env_status.values())
+
+    def get_environment_config(self, force_reload=False):
+        """获取环境配置（带缓存）"""
+        if hasattr(st, 'session_state'):
+            # 在Streamlit环境中使用session_state缓存
+            if 'env_config_cache' not in st.session_state or force_reload:
+                env_check = self._check_environment_variables()
+                st.session_state['env_config_cache'] = env_check
+                if force_reload:
+                    self.reload_env_file()
+            
+            return st.session_state['env_config_cache']
+        else:
+            # 非Streamlit环境直接返回
+            return self._check_environment_variables()
+
+    def reload_env_file(self):
+        """重新加载.env文件"""
+        load_dotenv(override=True) 
