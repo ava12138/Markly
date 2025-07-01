@@ -68,6 +68,14 @@ xm/
 │   ├── 💭 prompts.py         # 智能提示词管理
 │   ├── 📊 schemas.py         # 数据模型定义
 │   ├── 🖼️ image_processor.py # 图像处理工具
+│   ├── 🗄️ db/              # 数据库层（SQLite封装）
+│   │   ├── manager.py      # SQLite引擎 & 事务
+│   │   ├── exam_repo.py    # 试卷信息 CRUD
+│   │   ├── question_repo.py# 题目信息 CRUD
+│   │   ├── student_repo.py # 学生信息 CRUD
+│   │   ├── image_repo.py   # 图片路径 CRUD
+│   │   ├── result_repo.py  # OCR/阅卷结果 UPSERT
+│   │   └── misc_repo.py    # 初始化/报表
 │   └── 📐 layout.py          # 布局分析工具
 │
 ├── 🛠️ utils/                 # 通用工具模块
@@ -203,6 +211,7 @@ streamlit run 智慧阅卷.py --server.address 0.0.0.0 --server.port 8501
 - **Python 3.9+** - 核心开发语言
 - **Pydantic** - 数据验证和建模
 - **Multiprocessing** - 进程隔离管理
+- **SQLite 3** - 嵌入式关系型数据库，零依赖部署
 
 ### AI模型集成
 - **Qwen2-VL-OCR** - 本地OCR识别模型
@@ -350,6 +359,7 @@ ps aux | grep python
 
 ### 代码结构
 - **core/**: 核心业务逻辑，遵循SOLID原则
+- **core/db/**: SQLite仓储层（Repository模式）
 - **utils/**: 通用工具函数，无业务依赖
 - **pages/**: Streamlit页面组件
 
@@ -381,6 +391,54 @@ ps aux | grep python
 > 📧 如需技术支持或商业合作，请通过GitHub Issues联系。
 
 > 🌟 如果这个项目对您有帮助，欢迎给个Star支持！
+
+## 🗄️ 数据库设计与使用
+
+### 目录分层
+- **core/db/manager.py**：SQLite引擎封装，负责建表与事务
+- **core/db/exam_repo.py**：试卷信息 CRUD
+- **core/db/question_repo.py**：题目信息 CRUD
+- **core/db/student_repo.py**：学生信息 CRUD
+- **core/db/image_repo.py**：答题图片记录写入
+- **core/db/result_repo.py**：OCR/阅卷结果 UPSERT
+- **core/db/misc_repo.py**：统计报表与初始化
+
+### 数据库文件
+默认路径：`/data/lzx/db/exam_data.db`（可在 `core/db/__init__.py` 修改）。
+
+### 表结构
+| 表名 | 主要字段 |
+|---|---|
+| exams | exam_id (PK), name, description, total_score, img_root_path |
+| questions | id (PK), exam_id, question_id, content, standard_answer, score, question_type, num_blanks, explanation, crop_coordinates |
+| students | id (PK), exam_id, secret_code, total_score |
+| images | id (PK), exam_id, student_id, img_type, level1_dir, level2_dir, question_id, img_path |
+| results | id (PK), exam_id, student_id, question_id, recognized_text, score, grader_comment |
+
+### 快速上手示例
+```python
+from core.db import (
+    initialize_database,
+    save_exam_paper,
+    list_exam_papers,
+    scan_and_insert_images,
+    upsert_ocr_result,
+)
+
+# 初始化数据库（首次运行）
+initialize_database()
+
+# 写入试卷模板
+save_exam_paper(exam_paper_dict)
+
+# 获取试卷列表
+papers = list_exam_papers()
+
+# 扫描答卷目录并批量写入图片路径
+scan_and_insert_images(exam_id="2024", img_root="/data/answer")
+```
+
+> 所有 UI / `pages` 层代码只能调用 `core.db` 提供的接口，禁止直接引用低层 `manager.py`。
 
 
 

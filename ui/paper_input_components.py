@@ -3,8 +3,7 @@ from __future__ import annotations
 """试卷录入页面专用 UI 组件。仅封装与录入相关的显示与交互。"""
 
 import logging
-from pathlib import Path
-from typing import Optional, Tuple, Dict, List
+from typing import Tuple
 
 import streamlit as st
 from PIL import Image
@@ -12,9 +11,8 @@ from PIL import Image
 from core.ocr import RECOGNIZER_MAP
 from utils.session_manager import SessionManager
 from utils.image_manager import ImageManager
-from core.schemas import Question
 
-from .base_components import BaseUIComponents, UIConfig
+from .base_components import BaseUIComponents
 
 logger = logging.getLogger(__name__)
 

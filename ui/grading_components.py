@@ -6,7 +6,6 @@ from __future__ import annotations
 """
 
 import logging
-from pathlib import Path
 from typing import Dict, Optional, Tuple, List
 
 import streamlit as st
@@ -18,7 +17,7 @@ from utils.session_manager import SessionManager
 from utils.image_manager import ImageManager
 from utils.text_processor import latex_formatter
 
-from .base_components import BaseUIComponents, UIConfig
+from .base_components import BaseUIComponents
 
 logger = logging.getLogger(__name__)
 
