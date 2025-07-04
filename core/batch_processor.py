@@ -3,7 +3,7 @@
 负责批量OCR识别和批量阅卷的核心逻辑
 """
 import logging
-from typing import Callable, List, Optional, Dict, Any, Tuple
+from typing import Callable, List, Optional, Dict, Tuple
 
 from PIL import Image
 from concurrent.futures import ThreadPoolExecutor, as_completed

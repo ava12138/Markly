@@ -3,7 +3,7 @@ OCR 与阅卷结果相关操作。
 """
 from __future__ import annotations
 import logging
-from typing import List, Dict, Optional
+from typing import List, Optional
 
 from .manager import DatabaseManager
 from . import DB_PATH

@@ -1,0 +1,42 @@
+[
+    {
+        "question_id": 1,
+        "question_content": "12．设 S _ { n } 为等差数列 { a _ { n } } 的前 n 项和，若 a _ { 3 } + a _ { 4 } = 7 ， 3 a _ { 2 } + a _ { 5 } = 5 ，则 S _ { 1 0 } = ________ .",
+        "student_answer": "95",
+        "score": 5.0,
+        "max_score": 5.0,
+        "rationale": "学生的答案正确，计算过程如下：已知等差数列的前n项和为S_n，且a₃ + a₄ = 7，3a₂ + a₅ = 5。通过设立方程组2a₁ + 5d = 7和4a₁ + 7d = 5，解得a₁ = -4，d = 3。代入S₁₀的公式，计算得到S₁₀ = 95。学生的答案与标准答案一致，因此得满分。"
+    },
+    {
+        "question_id": 2,
+        "question_content": "13．已知 α 为第一象限角， β 为第三象限角， tan α + tan β = 4 ， tan α tan β = √ 2 + 1 ，则 sin ( α + β ) = ________．",
+        "student_answer": "$-\\frac { 2 \\sqrt { 2 } } { 3 }$",
+        "score": 0.0,
+        "max_score": 5.0,
+        "rationale": "阅卷失败: API调用失败: Error code: 400 - {'error': {'code': 'RequestTimeOut', 'param': None, 'message': 'Request timed out, please try again later.', 'type': 'RequestTimeOut'}, 'id': 'chatcmpl-7913c8a5-365f-952f-aafe-10cc6705bd44', 'request_id': '7913c8a5-365f-952f-aafe-10cc6705bd44'}\n请检查网络连接、API密钥和服务状态。"
+    },
+    {
+        "question_id": 3,
+        "question_content": "14 . 在下图的 4 * 4 方格表中有 4 个方格，要求每行和每列均恰有一个方格被选中，则共有 ________ 种选法 ; 在符合上述要求的选法中 , 选中方格中的四个数之和的最大值是 ________ .",
+        "student_answer": "24; $\\{ 1 , 2 \\}$",
+        "score": 2.5,
+        "max_score": 5.0,
+        "rationale": "学生在第一个空中的答案正确，得2.5分；第二个空中的答案错误，得0分。"
+    },
+    {
+        "question_id": 4,
+        "question_content": "15 . ( 1 3 分 ) 记 \\Delta _ { A B C } 的内角 A 、 B 、 C 的对边分别为 a 、 b 、 c ， 已知 \\sin A + \\sqrt { 3 } \\cos A = 2 . ( 1 ) 求 A ； ( 2 ) 若 a = 2 ， \\sqrt { 2 } b \\sin C = c \\sin 2 B ， 求 \\Delta _ { A B C } 的周长 .",
+        "student_answer": "解析：(1) 由正弦定理得： $2 ∴ S _ { \\Delta } A + \\frac { 1 } { 2 } \\cos A = 2 \\Rightarrow \\sin ( A + \\frac { \\pi } { 3 } ) = 1$ ， $∴ A + \\frac { \\pi } { 3 } = 2 k \\pi + \\frac { \\pi } { 2 } ( k \\in Z )$",
+        "score": 2.0,
+        "max_score": 13.0,
+        "rationale": "学生在解答第一部分时，正确地将方程转换为正弦函数的形式，并得出了正确的角度A=π/6。然而，学生的推导过程中存在一些错误，比如错误地引用了正弦定理，并且部分步骤不够严谨。第二部分学生未作任何解答，因此不得分。"
+    },
+    {
+        "question_id": 5,
+        "question_content": "16. ( 1 5 分 ) 已知函数 \\( f ( x ) = e ^ { x } - a x - a ^ { 3 } \\).\n( 1 ) 当 \\( a = 1 \\) 时，求曲线 \\( y = f ( x ) \\) 在点 ( l , f ( l ) ) 处的切线方程\n( 2 )若f(x)有极小值，且极小值小于0，求a的取值范围",
+        "student_answer": "解析：(1) a = 1 时， $f ( x ) = e ^ { x } - x - 1$ 切线方程为 $y = e x - x - 1 (2) f ^ { \\prime } ( x ) = e ^ { x } - a$ ， 当 $a \\leq 0$ 时， $f ^ { \\prime } ( x ) > 0$ 恒成立， f ( x ) 无极值 当 a > 0 时， $f ^ { \\prime } ( x ) > 0 \\Leftrightarrow x > \\ln a f ^ { \\prime } ( x ) < 0 \\Leftrightarrow x < \\ln a f ( x )$ 在 $( - \\infty , \\ln a )$ ， $( \\ln a , + \\infty )$ ， + ( x ) 在 $x = \\ln a$ 处取极小值 依题意有 $f ( \\ln a ) = a - a \\ln a - a ^ { 3 } < 0$ ， $: a ^ { 2 } + \\ln a - 1 > 0 g ( a ) = a ^ { 2 } + \\ln a - 1$ 在 $( 0 , + \\infty )$ 上且 $g ( 1 ) = 0 : g ( a ) > 0 \\Leftrightarrow a > 1$ 放 a 的取值范围是 $( 1 , + \\infty )$",
+        "score": 15.0,
+        "max_score": 15.0,
+        "rationale": "学生的答案与标准答案完全一致。对于第一问，学生正确地求出了切线方程，并且结果与标准答案相同。对于第二问，学生详细分析了导数的情况，正确地找到了极小值的条件，并通过定义函数g(a)进行了分析，得出了a的取值范围为(1, +∞)，这与标准答案一致。因此，学生的答案在两个部分都完全正确，符合标准答案的要求。"
+    }
+]

@@ -3,7 +3,6 @@ import logging
 from pathlib import Path
 import sys
 from typing import Dict, List, Tuple
-from PIL import Image
 
 from dotenv import load_dotenv
 
@@ -15,15 +14,13 @@ load_dotenv(project_root / ".env")
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from core.ocr import perform_ocr
-from core.db import upsert_ocr_result, upsert_grade_result
-from core.schemas import ExamPaper, OcrResult, Question
-from core.graders import perform_grade
+from utils.backend_client import grade, get_student_results, patch_ocr_text
+from core.schemas import ExamPaper, Question
 from utils.config_manager import ConfigManager
 from utils.session_manager import SessionManager
 from ui import GradingUIComponents as UIComponents
-from core.batch_processor import BatchProcessor
 from utils.image_manager import ImageManager
+from utils.backend_client import ocr as sync_ocr
 
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -43,20 +40,26 @@ def run_single_recognition(exam_paper: ExamPaper, student: Dict, question: Quest
                     logger.warning(f"图片不存在: {img_path}")
                     continue
                 
-                # 读取图片并处理
-                image = Image.open(img_path)
-                
-                # 进行OCR识别
-                ocr_text = perform_ocr(image, ocr_mode, question_type=question.question_type)
-                ocr_texts_for_question.append(ocr_text)
-                
-                # 关闭图片资源
-                image.close()
+                # 读取文件二进制内容（保持 PNG/JPEG 编码），避免 t​obytes() 原始像素导致解析失败
+                with open(img_path, "rb") as _f:
+                    img_bytes = _f.read()
+
+                try:
+                    text = sync_ocr(
+                        img_bytes,
+                        exam_id=exam_paper.id,
+                        student_id=student['id'],
+                        question_id=question.id,
+                        mode=ocr_mode,
+                        question_type=question.question_type,
+                    )
+                    ocr_texts_for_question.append(text)
+                except Exception as e:
+                    logger.error(f"OCR 调用失败(题目{question.id} 图片{img_path.name}): {e}", exc_info=True)
             
             # 第一阶段保存：识别完成后立即保存到数据库
             final_text = "; ".join(filter(None, ocr_texts_for_question))
-            result_obj = OcrResult(exam_id=exam_paper.id, student_id=student['id'], question_id=question.id, recognized_text=final_text)
-            upsert_ocr_result(result_obj)
+            patch_ocr_text(exam_paper.id, student['id'], question.id, final_text)
             
             # 更新session state
             session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
@@ -82,29 +85,25 @@ def run_single_grading(exam_paper: ExamPaper, student: Dict, question: Question,
                 return
             
             # 第二阶段保存：阅卷前先保存用户修正过的OCR内容到数据库
-            ocr_result = OcrResult(
-                exam_id=exam_paper.id, 
-                student_id=student['id'], 
-                question_id=question.id, 
-                recognized_text=answer_text
-            )
-            upsert_ocr_result(ocr_result)
+            patch_ocr_text(exam_paper.id, student['id'], question.id, answer_text)
             logger.info(f"单题阅卷前保存修正内容: 学生{student['id']}, 题目{question.id}")
 
-            # 执行单题阅卷
-            grade_results = perform_grade([question], [answer_text], grader_mode, exam_paper.id, student['id'])
+            # 执行单题阅卷（后端 FastAPI）
+            grade_items = grade(
+                exam_id=exam_paper.id,
+                student_id=student['id'],
+                answers=[{"question_id": question.id, "answer_text": answer_text}],
+                mode=grader_mode,
+            )
+            # grade_items 返回列表，此处只有 1 条
+            grade_item = grade_items[0]
+
+            # 更新session state（数据库已由后端写入）
+            st.session_state[SessionManager.get_score_key(student['id'], question.id)] = grade_item["score"]
+            st.session_state[SessionManager.get_comment_key(student['id'], question.id)] = grade_item["grader_comment"]
             
-            if grade_results:
-                grade_result = grade_results[0]
-                # 保存到数据库
-                upsert_grade_result(grade_result)
-                
-                # 更新session state
-                st.session_state[SessionManager.get_score_key(student['id'], grade_result.question_id)] = grade_result.score
-                st.session_state[SessionManager.get_comment_key(student['id'], grade_result.question_id)] = grade_result.grader_comment
-                
-                st.toast(f"题目 {question.id} 阅卷完成！得分: {grade_result.score}/{question.score}")
-                st.rerun()
+            st.toast(f"题目 {question.id} 阅卷完成！得分: {grade_item['score']}/{question.score}")
+            st.rerun()
             
         except Exception as e:
             logger.error(f"单题阅卷失败 - 题目 {question.id}: {e}", exc_info=True)
@@ -152,25 +151,25 @@ def run_recognition_with_ui(exam_paper: ExamPaper, student: Dict, ocr_mode: str)
                     logger.warning(f"图片不存在: {img_path}")
                     continue
                 
-                # 读取图片并处理
-                image = Image.open(img_path)
-                
-                # 进行OCR识别
-                ocr_text = perform_ocr(image, ocr_mode, question_type=question.question_type)
-                ocr_texts_for_question.append(ocr_text)
-                
-                # 关闭图片资源
-                image.close()
+                with open(img_path, "rb") as _f:
+                    img_bytes = _f.read()
+
+                text = sync_ocr(
+                    img_bytes,
+                    exam_id=exam_paper.id,
+                    student_id=student['id'],
+                    question_id=question.id,
+                    mode=ocr_mode,
+                    question_type=question.question_type,
+                )
+                ocr_texts_for_question.append(text)
             except Exception as e:
-                logger.error(f"处理图片 {img_path} 出错: {e}", exc_info=True)
-                st.error(f"处理图片 {img_path.name} 时发生错误。")
+                logger.error(f"准备图片 {img_path} OCR 任务出错: {e}", exc_info=True)
+                st.error(f"准备图片 {img_path.name} 时发生错误。")
         
+        # 顺序识别完毕
         final_text = "; ".join(filter(None, ocr_texts_for_question))
-        result_obj = OcrResult(exam_id=exam_paper.id, student_id=student['id'], question_id=question.id, recognized_text=final_text)
-        upsert_ocr_result(result_obj)
-        
-        session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
-        st.session_state[session_key] = final_text
+        patch_ocr_text(exam_paper.id, student['id'], question.id, final_text)
 
     progress_bar.empty()
     if not images_found_for_student:
@@ -198,31 +197,29 @@ def run_grading_with_ui(exam_paper: ExamPaper, grader_mode: str):
                 session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
                 modified_text = st.session_state.get(session_key, "")
                 if modified_text:
-                    ocr_result = OcrResult(
-                        exam_id=exam_paper.id, 
-                        student_id=student['id'], 
-                        question_id=question.id, 
-                        recognized_text=modified_text
-                    )
-                    upsert_ocr_result(ocr_result)
+                    patch_ocr_text(exam_paper.id, student['id'], question.id, modified_text)
                     logger.info(f"保存修正后的OCR内容: 学生{student['id']}, 题目{question.id}")
 
-            # 使用封装后的 perform_grade 函数
-            grade_results = perform_grade(questions_to_grade, student_answers, grader_mode, exam_paper.id, student['id'])
-            
+            answers_payload = [
+                {"question_id": q.id, "answer_text": ans}
+                for q, ans in zip(questions_to_grade, student_answers)
+            ]
+            grade_items = grade(
+                exam_id=exam_paper.id,
+                student_id=student['id'],
+                answers=answers_payload,
+                mode=grader_mode,
+            )            
             # 保存评分结果到数据库和会话状态
-            for grade_result in grade_results:
-                upsert_grade_result(grade_result)
-                st.session_state[SessionManager.get_score_key(student['id'], grade_result.question_id)] = grade_result.score
-                st.session_state[SessionManager.get_comment_key(student['id'], grade_result.question_id)] = grade_result.grader_comment
+            for gr in grade_items:
+                st.session_state[SessionManager.get_score_key(student['id'], gr["question_id"])] = gr["score"]
+                st.session_state[SessionManager.get_comment_key(student['id'], gr["question_id"])] = gr["grader_comment"]
             
             st.toast("阅卷完成！")
             st.rerun()
         except Exception as e:
             logger.error(f"UI阅卷过程中出错: {e}", exc_info=True)
             st.error(f"阅卷失败: {e}")
-
-
 
 def initialize_app_state(project_root: Path):
     """初始化应用状态和配置"""
@@ -271,7 +268,21 @@ def get_or_select_display_student(selected_paper):
             st.warning("数据库中没有找到与该试卷关联的学生作答记录。请先执行图片扫描与入库操作。")
             return None
         st.session_state.selected_student = display_student
-        SessionManager.load_student_results_to_state(selected_paper.id, display_student['id'])
+        try:
+            results = get_student_results(selected_paper.id, display_student['id'])
+            for item in results:
+                key_text = SessionManager.get_editable_ocr_text_key(display_student['id'], item['question_id'])
+                if item.get('recognized_text') is not None:
+                    st.session_state[key_text] = item['recognized_text']
+                key_score = SessionManager.get_score_key(display_student['id'], item['question_id'])
+                if item.get('score') is not None:
+                    st.session_state[key_score] = item['score']
+                key_comment = SessionManager.get_comment_key(display_student['id'], item['question_id'])
+                if item.get('grader_comment') is not None:
+                    st.session_state[key_comment] = item['grader_comment']
+        except Exception as exc:
+            logger.warning(f"拉取学生结果失败，回退本地 DB: {exc}")
+            SessionManager.load_student_results_to_state(selected_paper.id, display_student['id'])
         logger.info(f"自动选择第一个学生: ID={display_student['id']}, SecretCode={display_student['secret_code']}")
     else:
         display_student = st.session_state.selected_student
@@ -290,9 +301,7 @@ def process_questions_and_single_operations(selected_paper, display_student, ocr
         ui_components.display_question_ui(question, display_student)
         
         # 使用UI组件处理单题操作
-        operation_type, operation_question = ui_components.handle_single_question_operations(
-            question, display_student, selected_paper, ocr_mode, grader_mode
-        )
+        operation_type, operation_question = ui_components.handle_single_question_operations(question, display_student)
         
         if operation_type == 'single_ocr':
             run_single_recognition(selected_paper, display_student, operation_question, ocr_mode)

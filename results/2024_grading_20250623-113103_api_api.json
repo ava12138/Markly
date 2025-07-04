@@ -1,0 +1,42 @@
+[
+    {
+        "question_id": 1,
+        "question_content": "12．设 S _ { n } 为等差数列 { a _ { n } } 的前 n 项和，若 a _ { 3 } + a _ { 4 } = 7 ， 3 a _ { 2 } + a _ { 5 } = 5 ，则 S _ { 1 0 } = ________ .",
+        "student_answer": "95",
+        "score": 5.0,
+        "max_score": 5.0,
+        "rationale": "学生的答案与标准答案一致，计算过程正确。根据题目条件，学生通过设立方程组解出了等差数列的首项和公差，进而正确计算了前10项和。"
+    },
+    {
+        "question_id": 2,
+        "question_content": "13．已知 α 为第一象限角， β 为第三象限角， tan α + tan β = 4 ， tan α tan β = √ 2 + 1 ，则 sin ( α + β ) = ________．",
+        "student_answer": "$$- \\frac { 2 \\sqrt { 2 } } { 3 }$$",
+        "score": 5.0,
+        "max_score": 5.0,
+        "rationale": "学生的答案与标准答案完全一致，计算过程正确。"
+    },
+    {
+        "question_id": 3,
+        "question_content": "14 . 在下图的 4 * 4 方格表中有 4 个方格，要求每行和每列均恰有一个方格被选中，则共有 ________ 种选法 ; 在符合上述要求的选法中 , 选中方格中的四个数之和的最大值是 ________ .",
+        "student_answer": "24; 112",
+        "score": 5.0,
+        "max_score": 5.0,
+        "rationale": "学生的答案与标准答案完全一致。对于第一个空，4x4方格的选法数为4! = 24种，学生正确计算。对于第二个空，四个数之和的最大值为112，学生也正确给出。因此，学生答案正确，得满分。"
+    },
+    {
+        "question_id": 4,
+        "question_content": "15 . ( 1 3 分 ) 记 \\Delta _ { A B C } 的内角 A 、 B 、 C 的对边分别为 a 、 b 、 c ， 已知 \\sin A + \\sqrt { 3 } \\cos A = 2 . ( 1 ) 求 A ； ( 2 ) 若 a = 2 ， \\sqrt { 2 } b \\sin C = c \\sin 2 B ， 求 \\Delta _ { A B C } 的周长 .",
+        "student_answer": "解析:(1) sinA+√3cosA=2 ⇒ sin(A+π/3)=1, ∴A+π/3=2kπ+π/2 (k∈Z) 又A∈(0,π), ∴A=π/6 (2) 由正弦定理 b/c=sinB/sinC 结合 √2b√3c=csin2B=2c·sinB·cosB 得 cosB=√2/2, 而B∈(0,π), ∴B=π/4 由A+B+C=π 得 sinC=sin(A+B)=sinAcosB+cosAsinB=√6+4/4 △ABC的周长为 a+b+c=a(1+√(sinB+sinC)/sinA) =2+√6+3√2.",
+        "score": 0.0,
+        "max_score": 13.0,
+        "rationale": "阅卷失败: API响应不是有效的JSON格式。请检查API服务状态和请求。"
+    },
+    {
+        "question_id": 5,
+        "question_content": "16. ( 1 5 分 ) 已知函数 \\( f ( x ) = e ^ { x } - a x - a ^ { 3 } \\).\n( 1 ) 当 \\( a = 1 \\) 时，求曲线 \\( y = f ( x ) \\) 在点 ( l , f ( l ) ) 处的切线方程\n( 2 )若f(x)有极小值，且极小值小于0，求a的取值范围",
+        "student_answer": "解析:(1) a=1时 $, f(x)=e^x-x-1$ 切线方程为 $y = ex - x - 1 (2) f'(x) = e^x - a,$ 当 a ≤ 0 时 f'(x) > 0 恒成立, f(x) 无极值 当 a > 0 时, f'(x) > 0 ⇔ x > lna f'(x) < 0 ⇔ x < lna f(x) 在 (-∞, lna) 上, (lna, +∞) 上, f(x) 在 x = lna 处取极小值 依题有 $f(lna) = a - a lna - a^3 < 0, ∴ a^2 + lna - 1 > 0 g(a) = a^2 + lna - 1$ 在 (0, +∞) 上且 g(1) = 0, ∴ g(a) > 0 ⇔ a > 1. 故 a 的取值范围是 (1, +∞).",
+        "score": 15.0,
+        "max_score": 15.0,
+        "rationale": "学生的答案在两个部分均与标准答案一致。在第一部分，学生正确求得了切线方程，结果与标准答案相同。在第二部分，学生正确分析了函数的极值情况，并通过解不等式得出了a的取值范围为a>1，这也与标准答案一致。因此，学生的答案完全正确，应得满分15分。"
+    }
+]

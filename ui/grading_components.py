@@ -16,6 +16,7 @@ from core.graders import GRADER_MAP
 from utils.session_manager import SessionManager
 from utils.image_manager import ImageManager
 from utils.text_processor import latex_formatter
+from utils.backend_client import list_students as api_list_students
 
 from .base_components import BaseUIComponents
 
@@ -205,11 +206,8 @@ class GradingUIComponents(BaseUIComponents):
         self,
         question: Question,
         student: Dict,
-        exam_paper: ExamPaper,
-        ocr_mode: str,
-        grader_mode: str,
     ) -> Tuple[Optional[str], Optional[Question]]:
-        """检测单题识别/阅卷按钮点击"""
+        """检测单题识别/阅卷按钮点击，并返回 (操作类型, 目标题目)。"""
         if st.session_state.get(f"single_ocr_request_{question.id}"):
             st.session_state[f"single_ocr_request_{question.id}"] = False
             return "single_ocr", question
@@ -249,9 +247,7 @@ class GradingUIComponents(BaseUIComponents):
             "current_exam_id_for_students" not in st.session_state
             or st.session_state.current_exam_id_for_students != exam_id
         ):
-            from core.db import list_students
-
-            students = list_students(exam_id)
+            students = api_list_students(exam_id)
             st.session_state.students_map = {s['id']: s for s in students}
             st.session_state.secret_code_map = {s['secret_code']: s['id'] for s in students}
             st.session_state.current_exam_id_for_students = exam_id

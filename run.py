@@ -13,44 +13,7 @@ import socket
 project_root = Path(__file__).parent
 sys.path.insert(0, str(project_root))
 
-def get_free_gpu(memory_threshold_mb=500):
-    """
-    查找一个显存占用低于阈值的空闲GPU。
-    如果没有安装pynvml或NVIDIA驱动，则返回None。
-    """
-    try:
-        from pynvml import nvmlInit, nvmlDeviceGetCount, nvmlDeviceGetHandleByIndex, nvmlDeviceGetMemoryInfo, nvmlShutdown
-        nvmlInit()
-        device_count = nvmlDeviceGetCount()
-        available_gpus = []
-        for i in range(device_count):
-            handle = nvmlDeviceGetHandleByIndex(i)
-            mem_info = nvmlDeviceGetMemoryInfo(handle)
-            if mem_info.used / (1024**2) < memory_threshold_mb:
-                available_gpus.append((i, mem_info.used))
-        
-        if not available_gpus:
-            print("⚠️ 未找到完全空闲的GPU，将选择当前显存使用最低的GPU。")
-            # 如果没有低于阈值的，就找一个相对最空闲的
-            min_mem_usage = float('inf')
-            best_gpu = 0
-            for i in range(device_count):
-                handle = nvmlDeviceGetHandleByIndex(i)
-                mem_info = nvmlDeviceGetMemoryInfo(handle)
-                if mem_info.used < min_mem_usage:
-                    min_mem_usage = mem_info.used
-                    best_gpu = i
-            nvmlShutdown()
-            return best_gpu
-
-        # 返回显存使用最小的那个空闲GPU
-        best_gpu = min(available_gpus, key=lambda x: x[1])
-        nvmlShutdown()
-        return best_gpu[0]
-        
-    except Exception as e:
-        print(f"ℹ️  无法检查GPU状态 ({e})。将不指定GPU，由torch自行选择。")
-        return None
+from utils.gpu import get_free_gpu
 
 def find_free_port(start_port=8501, max_ports=50):
     """
@@ -115,7 +78,7 @@ def check_requirements():
 
 def run_app():
     """启动应用"""
-    print("\n�� 启动成人高考智慧阅卷系统...")
+    print("\n🚀 启动成人高考智慧阅卷系统...")
 
     # 动态选择GPU
     print("🔍 正在为您选择最佳GPU...")

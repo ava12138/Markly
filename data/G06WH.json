@@ -1,0 +1,39 @@
+{
+  "id": "G06WH",
+  "name": "高起本物化综合-2024",
+  "description": "高起本2024年物化综合卷，用于实际阅卷",
+  "total_score": 30.0,
+  "questions": [
+    {
+      "id": 21,
+      "content": "水平面内有两条相距L的平行金属导轨，导轨足够长，其左端接有一阻值为R的电阻，导体棒ab放置在导轨上。空间存在垂直于导轨所在平面的匀强磁场，磁感应强度大小为B。现使ab以恒定速度v沿导轨向右运动，运动过程中ab始终与导轨垂直并接触良好。不计导轨和导体棒的电阻。求\n\n(1)导体棒ab所受安培力的大小；\n\n(2)电阻R上消耗的功率。",
+      "standard_answer": "（1）$F = \\frac{B^2 L^2 v}{R}$（2）$P = \\frac{B^2 L^2 v^2}{R}$",
+      "score": 15.0,
+      "explanation": "(1) ab 运动时所产生的感应电动势大小为\n$E = BLv$    （3分）\n\n由欧姆定律, ab 中的电流为\n$I = \\frac{E}{R}$    （2分）\n\nab 所受安培力的大小为\n$F = BIL$    （3分）\n\n联立①②③式得\n\n$F = \\frac{B^2 L^2 v}{R}$    （2分）\n\n(2) 电阻 R 上消耗的功率为\n\n$P = I^2 R$    （3分）\n\n联立①②⑤式得\n\n$P = \\frac{B^2 L^2 v^2}{R}$    （2分）",
+      "crop_coordinates": {
+        "x": 100,
+        "y": 150,
+        "width": 200,
+        "height": 80
+      },
+      "question_type": "subjective",
+      "num_blanks": 1
+    },
+    {
+      "id": 22,
+      "content": "实验室选用MnO₂与10 mol/L浓盐酸反应制备氯气，其化学反应方程式是 ，MnO₂在反应中作 (填“氧化剂”或“还原剂”)；若生成标准状况下氯气2.8 L，反应中转移电子多少摩尔？消耗该盐酸溶液多少毫升？",
+      "standard_answer": "$M n O _ { 2 } + 4 H C l \\xrightarrow{\\Delta}M n C l _ { 2 } + C l _ { 2 } \\uparrow + 2 H _ { 2 } O$（3分）\\quad 氧化剂 (3分) \\quad 生成 2.8L 氯气转移的电子为 0.25 mol（4分） \\quad 需要 10 m o L / L 的浓盐酸 50 mL（5分）",
+      "score": 15.0,
+      "explanation": "$M n O _ { 2 } + 4 H C l \\xrightarrow{\\Delta}M n C l _ { 2 } + C l _ { 2 } \\uparrow + 2 H _ { 2 } O$（3分）\\quad 氧化剂 (3分)\n\n生成 2.8L 氯气转移的电子为\n\n$\\frac{2.8 \\text{ L}}{22.4 \\text{ L/mol}} \\times 2 = 0.25 \\text{ mol}$（4分）\n\n设需要 10 m o L / L 的浓盐酸体积为 a\n\n$M n O _ { 2 } + 4 H C l \\xrightarrow{\\Delta} M n C l _ { 2 } + C l _ { 2 } \\uparrow + 2 H _ { 2 } O$\n\n$4 m o l \\quad 22.4 L$\n$10 m o L / L \\times a \\quad 2.8 L$\n\n$10 m o L / L \\times a = 2.8 L$\n$\\frac{10 \\text{ mol/L} \\times a}{4 \\text{ mol}} = \\frac{2.8 \\text{ L}}{22.4 \\text{ L}}$\n\n$a = 0.05 L = 50 m L$\n\n答: 需要 10 m o L / L 的浓盐酸 50 mL（5分）",
+      "crop_coordinates": {
+        "x": 100,
+        "y": 150,
+        "width": 200,
+        "height": 80
+      },
+      "question_type": "subjective",
+      "num_blanks": 1
+    }
+  ],
+  "img_root_path": "/data/lzx/G06WH"
+}

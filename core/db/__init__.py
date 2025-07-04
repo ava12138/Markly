@@ -33,7 +33,6 @@ from .exam_repo import (
 from .image_repo import (
     scan_and_insert_images,
     list_images_by_exam,
-    list_images_for_question_by_student,
     list_images_by_student,
     get_student_question_image,
     insert_image_record,
@@ -96,7 +95,6 @@ __all__ = [
     # --- 图片管理 (image_repo) ---
     "scan_and_insert_images",
     "list_images_by_exam",
-    "list_images_for_question_by_student",
     "list_images_by_student",
     "get_student_question_image",
     "insert_image_record",

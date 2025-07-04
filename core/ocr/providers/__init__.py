@@ -9,11 +9,11 @@ OCR提供商模块
 
 # 导入所有提供商的识别器
 from .cloud_api import CloudAPIRecognizer
-from .vllm_api import VLLMAPIRecognizer
 from .local_service.recognizer import LocalRecognizer
+from .fastapi_remote import FastAPIRemoteRecognizer
 
 __all__ = [
     'CloudAPIRecognizer',
-    'VLLMAPIRecognizer', 
+    'FastAPIRemoteRecognizer',
     'LocalRecognizer'
 ] 

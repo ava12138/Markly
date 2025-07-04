@@ -16,7 +16,6 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "scan_and_insert_images",
     "list_images_by_exam",
-    "list_images_for_question_by_student",
     "list_images_by_student",
     "get_student_question_image",
     "insert_image_record",
@@ -90,25 +89,19 @@ def list_images_by_exam(exam_id: str) -> List[Dict]:
 def list_images_by_student(exam_id: str, student_id: int) -> List[Dict]:
     """列出学生所有图片记录"""
     db = _get_db()
-    rows = db.conn.execute(
-        """
-        SELECT img_type, level1_dir, level2_dir, question_id, img_path 
-        FROM images 
-        WHERE exam_id = ? AND student_id = ? 
-        ORDER BY question_id, img_type
-        """,
-        (exam_id, student_id),
-    ).fetchall()
+    query = """
+        SELECT i.id, i.exam_id, i.student_id, i.img_type, i.level1_dir, i.level2_dir, i.question_id, i.img_path, s.secret_code
+        FROM images i
+        JOIN students s ON i.student_id = s.id
+        WHERE i.exam_id = ? AND i.student_id = ?
+        ORDER BY i.question_id, i.img_type
+    """
+    cursor = db.conn.cursor()
+    cursor.execute(query, (exam_id, student_id))
+    rows = cursor.fetchall()
+    columns = [desc[0] for desc in cursor.description]
     db.close()
-    return [
-        {
-            "img_type": r[0],
-            "level1_dir": r[1], 
-            "level2_dir": r[2], 
-            "question_id": r[3], 
-            "img_path": r[4]
-        } for r in rows
-    ]
+    return [dict(zip(columns, row)) for row in rows]
 
 
 def scan_and_insert_images(exam_id: str, dataset_root: Path | str) -> None:
@@ -235,40 +228,7 @@ def get_student_question_image(exam_id: str, secret_code: str, question_id: int)
         return img_relative_path
 
 
-def list_images_for_question_by_student(exam_id: str, student_id: int, question_id: int) -> List[Dict]:
-    """
-    为一个学生的一道特定题目查询图片记录。
-    这是一个更精确的查询，用于替代在内存中对 `list_images_by_exam` 的结果进行过滤。
-
-    Args:
-        exam_id: 考试ID。
-        student_id: 学生ID。
-        question_id: 题目ID。
-
-    Returns:
-        一个包含匹配图片信息的字典列表。
-    """
-    db = _get_db()
-    query = """
-        SELECT id, exam_id, student_id, img_type, level1_dir, level2_dir, question_id, img_path
-        FROM images
-        WHERE exam_id = ? AND student_id = ? AND question_id = ?
-        ORDER BY img_path
-    """
-    try:
-        cursor = db.conn.cursor()
-        cursor.execute(query, (exam_id, student_id, question_id))
-        rows = cursor.fetchall()
-
-        columns = [description[0] for description in cursor.description]
-        results = [dict(zip(columns, row)) for row in rows]
-        
-        return results if results else []
-    except Exception as e:
-        logger.error(f"为学生 '{student_id}' 的题目 '{question_id}' 查询图片时出错: {e}", exc_info=True)
-        return []
-    finally:
-        db.close() 
+# list_images_for_question_by_student 已废弃，按题号过滤逻辑搬到调用方内存操作。
 
 def insert_image_record(
     exam_id: str,

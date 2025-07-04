@@ -15,10 +15,10 @@ if str(project_root) not in sys.path:
 from utils.config_manager import ConfigManager
 from utils.session_manager import SessionManager
 from ui import PaperInputUIComponents as UIComponents
-from core.ocr import perform_ocr
 from utils import save_exam_paper as save_json_file
 from core.db import save_exam_paper as save_paper_db, scan_and_insert_images
 from core.schemas import ExamPaper, Question
+from utils.backend_client import ocr
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -102,14 +102,28 @@ def display_paper_input_page():
     if req_paper_ocr and st.session_state.paper_image:
         with st.spinner("正在识别试卷..."):
             try:
-                st.session_state.ocr_text_paper = perform_ocr(st.session_state.paper_image, ocr_mode, question_type="subjective")
+                st.session_state.ocr_text_paper = ocr(
+                    st.session_state.paper_image.tobytes(),
+                    exam_id="draft",
+                    student_id=0,
+                    question_id=0,
+                    mode=ocr_mode,
+                    question_type="subjective",
+                )
             except Exception as e:
                 st.error(f"OCR识别失败: {e}")
 
     if req_answer_ocr and st.session_state.answer_image:
         with st.spinner("正在识别答案..."):
             try:
-                st.session_state.ocr_text_answer = perform_ocr(st.session_state.answer_image, ocr_mode, question_type="subjective")
+                st.session_state.ocr_text_answer = ocr(
+                    st.session_state.answer_image.tobytes(),
+                    exam_id="draft",
+                    student_id=0,
+                    question_id=1,
+                    mode=ocr_mode,
+                    question_type="subjective",
+                )
             except Exception as e:
                 st.error(f"OCR识别失败: {e}")
     

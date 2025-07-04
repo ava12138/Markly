@@ -1,0 +1,81 @@
+{
+  "id": "2024",
+  "name": "2024高考",
+  "description": "",
+  "total_score": 43.0,
+  "questions": [
+    {
+      "id": 1,
+      "content": "12．设 S _ { n } 为等差数列 { a _ { n } } 的前 n 项和，若 a _ { 3 } + a _ { 4 } = 7 ， 3 a _ { 2 } + a _ { 5 } = 5 ，则 S _ { 1 0 } = ________ .",
+      "standard_answer": "95",
+      "score": 5.0,
+      "explanation": "",
+      "crop_coordinates": {
+        "x": 100,
+        "y": 150,
+        "width": 200,
+        "height": 80
+      },
+      "question_type": "fill_blank",
+      "num_blanks": 1
+    },
+    {
+      "id": 2,
+      "content": "13．已知 α 为第一象限角， β 为第三象限角， tan α + tan β = 4 ， tan α tan β = √ 2 + 1 ，则 sin ( α + β ) = ________．",
+      "standard_answer": "-2√ 2/3",
+      "score": 5.0,
+      "explanation": "",
+      "crop_coordinates": {
+        "x": 100,
+        "y": 150,
+        "width": 200,
+        "height": 80
+      },
+      "question_type": "fill_blank",
+      "num_blanks": 1
+    },
+    {
+      "id": 3,
+      "content": "14 . 在下图的 4 * 4 方格表中有 4 个方格，要求每行和每列均恰有一个方格被选中，则共有 ________ 种选法 ; 在符合上述要求的选法中 , 选中方格中的四个数之和的最大值是 ________ .",
+      "standard_answer": "24;112",
+      "score": 5.0,
+      "explanation": "",
+      "crop_coordinates": {
+        "x": 100,
+        "y": 150,
+        "width": 200,
+        "height": 80
+      },
+      "question_type": "fill_blank",
+      "num_blanks": 2
+    },
+    {
+      "id": 4,
+      "content": "15 . ( 1 3 分 ) 记 \\Delta _ { A B C } 的内角 A 、 B 、 C 的对边分别为 a 、 b 、 c ， 已知 \\sin A + \\sqrt { 3 } \\cos A = 2 . ( 1 ) 求 A ； ( 2 ) 若 a = 2 ， \\sqrt { 2 } b \\sin C = c \\sin 2 B ， 求 \\Delta _ { A B C } 的周长 .",
+      "standard_answer": "（1）\\frac { \\pi } { 6 }；（2）2 + \\sqrt { 6 } + 3 \\sqrt { 2 }",
+      "score": 13.0,
+      "explanation": "(1) 2 \\left( \\frac { 1 } { 2 } \\sin A + \\frac { \\sqrt { 3 } } { 2 } \\cos A \\right) = 2 ， \\sin \\left( A + \\frac { \\pi } { 3 } \\right) = 2\\therefore A + \\frac { \\pi } { 3 } = \\frac { \\pi } { 2 } ， \\therefore A = \\frac { \\pi } { 6 } .(2) \\sqrt { 2 } \\sin B \\sin C = \\sin C \\sin 2 B ， \\therefore \\sqrt { 2 } = 2 \\cos B ， \\therefore \\cos B = \\frac { \\sqrt { 2 } } { 2 }\\therefore B = \\frac { \\pi } { 4 } ， C = \\frac { 7 \\pi } { 1 2 }\\frac { a } { \\sin A } = \\frac { b } { \\sin B } = \\frac { c } { \\sin C } ， \\frac { 2 } { 1 } = \\frac { b } { \\sqrt { 2 } } = \\frac { c } { \\sqrt { 6 } + \\sqrt { 2 } } ， \\therefore b = 2 \\sqrt { 2 } ， c = \\sqrt { 6 } + \\sqrt { 2 } ，周长 = 2 + \\sqrt { 6 } + 3 \\sqrt { 2 } .",
+      "crop_coordinates": {
+        "x": 100,
+        "y": 150,
+        "width": 200,
+        "height": 80
+      },
+      "question_type": "subjective"   
+    },
+    {
+      "id": 5,
+      "content": "16. ( 1 5 分 ) 已知函数 \\( f ( x ) = e ^ { x } - a x - a ^ { 3 } \\).\n( 1 ) 当 \\( a = 1 \\) 时，求曲线 \\( y = f ( x ) \\) 在点 ( l , f ( l ) ) 处的切线方程\n( 2 )若f(x)有极小值，且极小值小于0，求a的取值范围",
+      "standard_answer": "（1） y = ( e - 1 ) x - 1 ；（2）a > 1",
+      "score": 15.0,
+      "explanation": "(1) a = 1 , f ( x ) = e ^ { x } - x - 1 ， 切点 ( 1 , e - 2 ) ， f ^ { \\prime } ( x ) = e ^ { x } - 1 ， k = f ^ { \\prime } ( 1 ) = e - 1切点： y - ( e - 2 ) = ( e - 1 ) ( x - 1 ) ， 即 y = ( e - 1 ) x - 1 .(2) f ^ { \\prime } ( x ) = e ^ { x } - a ， 当 a \\leq 0 时 ， f ^ { \\prime } ( x ) > 0 ， f ( x ) 在 R 上 \\nearrow ， 此时无极值 ∴ a > 0 ， 令 f ^ { \\prime } ( x ) = 0 ， x = \\ln a f ( x ) 在 ( - \\infty ， \\ln a ) \\vee ， ( \\ln a ， + \\infty ) \\nearrow ， ∴ f ( x ) 极小值 = f ( \\ln a ) = a - a \\ln a - a ^ { 3 } < 0 ， ∴ 1 - \\ln a - a ^ { 2 } < 0 令 g ( a ) = - a ^ { 2 } - \\ln a + 1 ， g ^ { \\prime } ( a ) = - 2 a \\cdot \\frac { 1 } { a } < 0 g ( a ) 在 ( 0 ， + \\infty ) \\vee ， 而 g ( 1 ) = 0 ， ∴ g ( a ) < 0 \\Leftrightarrow a > 1 ∴ a > 1 .",
+      "crop_coordinates": {
+        "x": 100,
+        "y": 150,
+        "width": 200,
+        "height": 80
+      },
+      "question_type": "subjective"
+    }
+  ]
+}

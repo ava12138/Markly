@@ -5,7 +5,7 @@ OCR识别器工厂
 import logging
 from typing import  Optional
 from .base import BaseOCRRecognizer
-from .providers import LocalRecognizer, CloudAPIRecognizer, VLLMAPIRecognizer
+from .providers import LocalRecognizer, CloudAPIRecognizer, FastAPIRemoteRecognizer
 from PIL import Image
 from core.prompts import OcrPrompts
 
@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 RECOGNIZER_MAP = {
     "local": LocalRecognizer,        # 本地服务（进程隔离）
     "api": CloudAPIRecognizer,       # 云端API（阿里云等）
-    "vllm": VLLMAPIRecognizer,       # vLLM服务（推荐）
+    "remote": FastAPIRemoteRecognizer,  # GPU FastAPI 服务
 }
 
 # 默认提示词（针对试卷文字优化）

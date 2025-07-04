@@ -75,13 +75,10 @@ class ConfigManager:
         env_values = {
             "DASHSCOPE_API_KEY": os.getenv("DASHSCOPE_API_KEY"),
             "API_URL": os.getenv("API_URL"),
+            "FASTAPI_BASE": os.getenv("FASTAPI_BASE"),
             "OCR_MODEL_NAME": os.getenv("OCR_MODEL_NAME"),
             "GRADE_MODEL_NAME": os.getenv("GRADE_MODEL_NAME"),
-            # vLLM相关配置
-            "VLLM_OCR_BASE_URL": os.getenv("VLLM_OCR_BASE_URL"),
-            "VLLM_OCR_MODEL_NAME": os.getenv("VLLM_OCR_MODEL_NAME"),
-            "VLLM_GRADER_BASE_URL": os.getenv("VLLM_GRADER_BASE_URL"),
-            "VLLM_GRADER_MODEL_NAME": os.getenv("VLLM_GRADER_MODEL_NAME")
+            "API_TIMEOUT": os.getenv("API_TIMEOUT"),
         }
         
         env_status = {key: bool(value) for key, value in env_values.items()}

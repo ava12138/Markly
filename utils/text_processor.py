@@ -92,7 +92,6 @@ def readable_to_latex(readable_text: str) -> str:
     if not readable_text:
         return ""
     
-    import re
     
     # 简单的转换：如果包含数学符号，就包装成LaTeX
     if any(char in readable_text for char in ['√', '^', '≥', '≤', '≠', '×', '÷', '±']):

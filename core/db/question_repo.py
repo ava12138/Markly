@@ -4,7 +4,7 @@
 from __future__ import annotations
 import logging
 import json
-from typing import List, Dict, Any, Optional
+from typing import List
 
 from core.schemas import Question
 from .manager import DatabaseManager

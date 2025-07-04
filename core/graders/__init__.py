@@ -8,7 +8,7 @@ from .base import BaseGrader
 from .api_grader import APIGrader
 from .local_grader import LocalGrader
 from .curl_grader import CurlGrader
-from .vllm_grader import VLLMGrader
+from .fastapi_remote import FastAPIRemoteGrader
 from core.schemas import Question, GradeResult
 
 logger = logging.getLogger(__name__)
@@ -18,7 +18,8 @@ GRADER_MAP = {
     "api": APIGrader,
     "local": LocalGrader,
     "curl": CurlGrader,
-    "vllm": VLLMGrader,
+    "remote": FastAPIRemoteGrader,
+    # "vllm" 模式已废弃
 }
 
 __all__ = ["GRADER_MAP", "perform_grade"]

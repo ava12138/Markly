@@ -7,17 +7,18 @@ import streamlit as st
 import logging
 from typing import Dict, Any
 from pathlib import Path
+import asyncio  # 新增: 支持并发任务运行
+from functools import partial  # 新增: 为异步任务构造器提供 partial
 
-from core.db.result_repo import get_ocr_results_for_student, DB_PATH
+from utils.backend_client import get_student_results as api_get_student_results
+from utils.backend_client_async import async_list_exams, async_get_exam_detail  # 新增: 异步客户端
+
+# 仅在本地离线模式下需要这些导入，可后续彻底删除
+# from core.db.result_repo import get_ocr_results_for_student, DB_PATH
+
 from core.ocr import RECOGNIZER_MAP
 from core.graders import GRADER_MAP
 from utils import load_exam_paper
-from core.db import list_exam_papers as _list
-from core.db import (
-    get_exam_paper,
-    get_ocr_results_for_student, 
-    get_grade_result
-)
 
 logger = logging.getLogger(__name__)
 
@@ -79,33 +80,70 @@ class SessionManager:
         return st.session_state.grading_states[question_id]
 
     @staticmethod
-    def load_available_papers(source: Path) -> Dict[str, Any]:
-        """加载可用试卷：优先从数据库，其次从 JSON 目录（兼容旧流程）。
+    def _run_async_tasks(tasks):
+        """在同步上下文中安全运行协程或协程工厂列表。
 
-        Args:
-            source: 既可以是 JSON 模板目录，也可以是数据库文件或所在目录。
-        """
+        支持两种元素形式：
+        1) 已构造好的协程对象
+        2) 零参数 Callable，返回协程对象（推荐）。
+
+        对于第 2 种形式，协程的真正构造将延迟到事件循环内部，
+        避免在无事件循环的线程中初始化 httpx.AsyncClient 等库时抛错。"""
+
+        if not tasks:
+            return []
+
+        async def _gather_inner():
+            coros = [t() if callable(t) else t for t in tasks]  # 延迟构造
+            return await asyncio.gather(*coros)
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            # 若已有事件循环，另启新循环以避免冲突
+            new_loop = asyncio.new_event_loop()
+            try:
+                return new_loop.run_until_complete(_gather_inner())
+            finally:
+                new_loop.close()
+        else:
+            return asyncio.run(_gather_inner())
+
+    @staticmethod
+    def load_available_papers(source: Path) -> Dict[str, Any]:
+        """加载可用试卷：优先通过后端 API 获取，如失败则回退到本地 JSON 模板。"""
         papers: Dict[str, Any] = {}
 
-        # 1. 尝试数据库
-        db_file = DB_PATH
+        # 1. 尝试 HTTP API（并发版）
         try:
-            if db_file.is_file():
-                papers = _list()
+            # ① 并发获取试卷 ID 列表
+            exam_infos = SessionManager._run_async_tasks([async_list_exams])[0]
+            if exam_infos:
+                # ② 并发获取每份试卷详情（使用 partial 构造零参可调用）
+                detail_tasks = [partial(async_get_exam_detail, info["exam_id"]) for info in exam_infos]
+                details = SessionManager._run_async_tasks(detail_tasks)
+                from core.schemas import ExamPaper
+                for paper_json in details:
+                    papers[paper_json["id"]] = ExamPaper(**paper_json)
                 if papers:
-                    logger.info(f"从数据库加载了 {len(papers)} 套试卷模板")
+                    logger.info(f"从后端 API 并发加载了 {len(papers)} 套试卷模板")
                     return papers
         except Exception as e:
-            logger.warning(f"读取数据库试卷失败: {e}")
+            logger.warning(f"通过 API 并发获取试卷列表失败: {e}")
 
-        # 2. 回退到 JSON 文件夹
+        # 2. 回退到 JSON 文件夹（兼容离线模式）
         directory = source
         if directory.exists():
             sorted_files = sorted(directory.glob("*.json"), key=lambda f: f.name)
             for paper_file in sorted_files:
                 paper = load_exam_paper(str(paper_file))
-                if paper: 
+                if paper:
                     papers[paper.id] = paper
+            if papers:
+                logger.info(f"离线模式：从本地 JSON 加载了 {len(papers)} 套试卷模板")
         return papers
 
     @staticmethod
@@ -152,13 +190,13 @@ class SessionManager:
     @staticmethod
     def get_cached_recognizer(mode: str, **kwargs):
         """获取OCR识别器实例，确保服务实例的复用"""
-        from core.ocr.providers import LocalRecognizer, CloudAPIRecognizer, VLLMAPIRecognizer
+        from core.ocr.providers import LocalRecognizer, CloudAPIRecognizer, FastAPIRemoteRecognizer
         
         # OCR识别器映射表
         recognizer_classes = {
             "local": LocalRecognizer,
             "api": CloudAPIRecognizer,
-            "vllm": VLLMAPIRecognizer,
+            "remote": FastAPIRemoteRecognizer,
         }
         
         if mode not in recognizer_classes:
@@ -228,33 +266,33 @@ class SessionManager:
 
     @staticmethod
     def load_student_results_to_state(exam_id: str, student_id: int):
-        """
-        将指定学生的识别和阅卷结果加载到 st.session_state。
-        此方法遵循精确的数据访问模式。
-        """
-        # 1. 批量加载所有OCR结果
-        ocr_results = get_ocr_results_for_student(exam_id, student_id)
-        for res in ocr_results:
-            key = SessionManager.get_editable_ocr_text_key(student_id, res.question_id)
-            if key not in st.session_state:
-                st.session_state[key] = res.recognized_text
+        """将指定学生的 OCR 及阅卷结果批量写入 st.session_state。
 
-        # 2. 逐个加载每个问题的阅卷结果
-        exam_paper = get_exam_paper(exam_id)
-        if not exam_paper:
-            logger.error(f"无法为学生 {student_id} 加载阅卷结果：试卷 {exam_id} 未找到。")
+        数据来源改为后端 `/results/{exam_id}/{student_id}` API，避免直接访问数据库。
+        """
+
+        try:
+            results = api_get_student_results(exam_id, student_id)
+        except Exception as e:
+            logger.error(f"获取学生 {student_id} 结果失败: {e}")
             return
 
-        for question in exam_paper.questions:
-            res = get_grade_result(exam_id, student_id, question.id)
-            if res:
-                score_key = SessionManager.get_score_key(student_id, res.question_id)
-                comment_key = SessionManager.get_comment_key(student_id, res.question_id)
-                
-                if score_key not in st.session_state:
-                    st.session_state[score_key] = res.score
-                if comment_key not in st.session_state:
-                    st.session_state[comment_key] = res.grader_comment
+        for item in results:
+            qid = item["question_id"]
+
+            # OCR 文本
+            text_key = SessionManager.get_editable_ocr_text_key(student_id, qid)
+            if text_key not in st.session_state:
+                st.session_state[text_key] = item.get("recognized_text")
+
+            # 分数与评语
+            score_key = SessionManager.get_score_key(student_id, qid)
+            comment_key = SessionManager.get_comment_key(student_id, qid)
+
+            if score_key not in st.session_state and item.get("score") is not None:
+                st.session_state[score_key] = item["score"]
+            if comment_key not in st.session_state and item.get("grader_comment") is not None:
+                st.session_state[comment_key] = item["grader_comment"]
 
     @staticmethod
     def clear_student_specific_state(student_id_to_clear: int):

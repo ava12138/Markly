@@ -18,7 +18,7 @@ class CurlGrader(BaseGrader):
     
     这是一个模板实现。您需要根据您的服务要求，构建正确的cURL命令。
     """
-    def __init__(self, service_url: str = "http://localhost:8080/grade"):
+    def __init__(self, service_url: str = "http://localhost:8088/grade"):
         self.service_url = service_url
         logger.info(f"cURL阅卷器已初始化。服务地址: {self.service_url}")
 

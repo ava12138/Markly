@@ -1,5 +1,5 @@
 # 智慧阅卷系统 (Intelligent Grading System)
-
+flash_attn==2.8.0.post2
 本项目是一个基于人工智能的智慧阅卷系统，专为成人高考等标准化考试设计。系统通过现代化的Streamlit Web界面，结合先进的OCR识别技术和大语言模型评分，实现考试答卷的自动化处理和智能批改。
 
 ## 🎯 系统概述
@@ -78,6 +78,18 @@ xm/
 │   │   └── misc_repo.py    # 初始化/报表
 │   └── 📐 layout.py          # 布局分析工具
 │
+├── 🔌 backend/             # FastAPI 后端（REST 服务层）
+│   ├── main.py            # FastAPI 入口，注册中间件与路由
+│   ├── deps.py            # Depends 注入（数据库连接）
+│   ├── schemas.py         # 接口 Pydantic 模型
+│   └── routers/           # 路由分组
+│       ├── ocr.py         # /ocr      单张识别
+│       ├── grade.py       # /grade    批量评分
+│       ├── results.py     # /results  查询+修订
+│       ├── exams.py       # /exams    试卷信息
+│       ├── students.py    # /students 学生列表
+│       └── images.py      # /images   图片索引
+│
 ├── 🛠️ utils/                 # 通用工具模块
 │   ├── text_processing.py   # 文本后处理（LaTeX格式化）
 │   └── __init__.py           # 工具函数导入
@@ -118,21 +130,15 @@ pip install -r requirements.txt
 在项目根目录创建 `.env` 文件：
 
 ```env
-# API模式配置（可选）
+# 外部云 API 示例（DashScope）
 DASHSCOPE_API_KEY="sk-your-api-key-here"
 API_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
 
+# 内部 FastAPI 服务地址（前端调用）
+FASTAPI_BASE="http://localhost:8088"
+
 # 本地OCR模型配置（可选）
 OCR_MODEL_NAME="prithivMLmods/Qwen2-VL-OCR-2B-Instruct"
-
-# vLLM服务配置（推荐生产环境使用）
-VLLM_OCR_BASE_URL="http://your-server-ip:8000/v1"           # vLLM OCR服务地址
-VLLM_OCR_MODEL_NAME="nanonets/Nanonets-OCR-s"              # NanoOCR模型名称
-VLLM_OCR_API_KEY="123"                                      # vLLM API密钥（可选）
-
-VLLM_GRADER_BASE_URL="http://your-server-ip:8001/v1"       # vLLM阅卷服务地址
-VLLM_GRADER_MODEL_NAME="deepseek-ai/deepseek-r1-distill-llama-70b"  # 阅卷模型名称
-VLLM_GRADER_API_KEY="123"                                   # vLLM API密钥（可选）
 
 # UI界面参数配置（可选，所有参数都有默认值）
 # 文本区域高度配置
@@ -186,6 +192,32 @@ python run.py
 ```bash
 streamlit run 智慧阅卷.py --server.address 0.0.0.0 --server.port 8501
 ```
+
+#### 启动 FastAPI 后端
+
+前端依赖 REST API，请先打开后端服务：
+
+```bash
+# 开发模式（自动重载）
+uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+
+# 生产示例
+# gunicorn -k uvicorn.workers.UvicornWorker backend.main:app -b 0.0.0.0:8000 -w 4
+```
+
+访问 `http://<server>:8000/docs` 查看接口文档。
+
+#### 预加载本地 OCR 服务（可选）
+
+`ocr_mode=local` 时 Streamlit 首次调用会自动启动 `OCRService` 子进程；若想预热模型或单独部署，可执行：
+
+```bash
+python -m core.ocr.providers.local_service.service --model ${OCR_MODEL_NAME}
+```
+
+启动成功后，服务会监听随机端口并被前端自动发现。
+
+> 使用 `ocr_mode=vllm` 或 `api` 时无需本地服务，但需在 `.env` 中提供远端地址。
 
 ### 5. 使用流程
 
@@ -404,41 +436,4 @@ ps aux | grep python
 - **core/db/misc_repo.py**：统计报表与初始化
 
 ### 数据库文件
-默认路径：`/data/lzx/db/exam_data.db`（可在 `core/db/__init__.py` 修改）。
-
-### 表结构
-| 表名 | 主要字段 |
-|---|---|
-| exams | exam_id (PK), name, description, total_score, img_root_path |
-| questions | id (PK), exam_id, question_id, content, standard_answer, score, question_type, num_blanks, explanation, crop_coordinates |
-| students | id (PK), exam_id, secret_code, total_score |
-| images | id (PK), exam_id, student_id, img_type, level1_dir, level2_dir, question_id, img_path |
-| results | id (PK), exam_id, student_id, question_id, recognized_text, score, grader_comment |
-
-### 快速上手示例
-```python
-from core.db import (
-    initialize_database,
-    save_exam_paper,
-    list_exam_papers,
-    scan_and_insert_images,
-    upsert_ocr_result,
-)
-
-# 初始化数据库（首次运行）
-initialize_database()
-
-# 写入试卷模板
-save_exam_paper(exam_paper_dict)
-
-# 获取试卷列表
-papers = list_exam_papers()
-
-# 扫描答卷目录并批量写入图片路径
-scan_and_insert_images(exam_id="2024", img_root="/data/answer")
-```
-
-> 所有 UI / `pages` 层代码只能调用 `core.db` 提供的接口，禁止直接引用低层 `manager.py`。
-
-
-
+默认路径：`
