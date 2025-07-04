@@ -1,0 +1,293 @@
+import re
+import json
+from typing import Dict, Any
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+def latex_formatter(text: str, question_type: str) -> str:
+    """
+    根据题型智能格式化LaTeX内容
+    
+    Args:
+        text: OCR识别的原始文本
+        question_type: 题目类型 ('fill_blank' 或 'subjective')
+    
+    Returns:
+        str: 格式化后的文本
+    """
+    if not text:
+        return ""
+    
+    if question_type == 'fill_blank':
+        # 填空题：如果是纯数学公式且没有$符号，自动添加
+        if _is_pure_math_expression(text.strip()) and '$' not in text:
+            return f"${text.strip()}$"
+        return text
+    else:
+        # 主观题：保持原样，因为模型已经正确处理了$符号
+        return text
+
+def _is_pure_math_expression(text: str) -> bool:
+    """
+    判断是否为纯数学表达式
+    """
+    if not text:
+        return False
+    
+    # 去除空白字符
+    text = text.strip()
+    
+    # 检查是否包含LaTeX数学符号
+    math_indicators = [
+        '\\frac', '\\sqrt', '\\sin', '\\cos', '\\tan', '\\log', '\\ln',
+        '\\alpha', '\\beta', '\\gamma', '\\theta', '\\pi', '\\Delta',
+        '^', '_', '\\cdot', '\\times', '\\div', '\\pm', '\\mp',
+        '\\geq', '\\leq', '\\neq', '\\approx', '\\equiv',
+        '\\int', '\\sum', '\\prod', '\\lim', '\\infty'
+    ]
+    
+    # 如果包含LaTeX命令，很可能是数学表达式
+    if any(indicator in text for indicator in math_indicators):
+        return True
+    
+    # 如果包含上下标但不是文字段落，也可能是数学表达式
+    if ('^' in text or '_' in text) and len(text.split()) <= 5:
+        return True
+    
+    # 如果只包含数字、运算符、括号、字母和简单符号，也可能是数学表达式
+    math_chars = set('0123456789+-*/()[]{}=<>.,\\^_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ')
+    if all(c in math_chars or c.isspace() for c in text):
+        # 必须包含运算符或特殊符号才认为是数学表达式
+        if any(c in '+-*/^_\\=' for c in text):
+            return True
+        # 或者包含字母和数字的组合（如2x, 3y等）
+        has_letter = any(c.isalpha() for c in text)
+        has_digit = any(c.isdigit() for c in text)
+        if has_letter and has_digit:
+            return True
+    
+    return False 
+
+def latex_to_readable(latex_text: str) -> str:
+    """将LaTeX数学表达式转换为人类可读的格式"""
+    if not latex_text:
+        return ""
+    
+    import re
+    
+    def convert_inline_math(match):
+        math_content = match.group(1)
+        return convert_math_latex_to_readable(math_content)
+    
+    result = latex_text
+    # 处理行内数学公式 $...$
+    result = re.sub(r'\$([^$]+)\$', convert_inline_math, result)
+    
+    return result
+
+def readable_to_latex(readable_text: str) -> str:
+    """将人类可读的数学表达式转换为LaTeX格式"""
+    if not readable_text:
+        return ""
+    
+    
+    # 简单的转换：如果包含数学符号，就包装成LaTeX
+    if any(char in readable_text for char in ['√', '^', '≥', '≤', '≠', '×', '÷', '±']):
+        math_latex = convert_math_readable_to_latex(readable_text)
+        return f"${math_latex}$"
+    
+    return readable_text
+
+def convert_math_latex_to_readable(latex_math: str) -> str:
+    """转换LaTeX数学表达式为可读格式"""
+    import re
+    
+    result = latex_math
+    
+    # LaTeX到可读符号的转换
+    conversions = {
+        r'\\sqrt\{([^}]+)\}': r'√\1',
+        r'\\frac\{([^}]+)\}\{([^}]+)\}': r'(\1)/(\2)',
+        r'\\cdot': '×',
+        r'\\geq': '≥',
+        r'\\leq': '≤',
+        r'\\neq': '≠',
+        r'\\times': '×',
+        r'\\div': '÷',
+        r'\\pm': '±',
+    }
+    
+    for pattern, replacement in conversions.items():
+        result = re.sub(pattern, replacement, result)
+    
+    # 处理上标
+    result = re.sub(r'\^\{([^}]+)\}', r'^\1', result)
+    result = re.sub(r'\^([a-zA-Z0-9])', r'^\1', result)
+    
+    # 移除多余的花括号
+    result = re.sub(r'\{([^}]+)\}', r'\1', result)
+    
+    return result.strip()
+
+def convert_math_readable_to_latex(readable_math: str) -> str:
+    """转换可读数学表达式为LaTeX格式"""
+    import re
+    
+    result = readable_math
+    
+    # 可读符号到LaTeX的转换
+    conversions = {
+        r'√([a-zA-Z0-9\(\)]+)': r'\\sqrt{\1}',
+        r'×': r'\\times ',
+        r'≥': r'\\geq ',
+        r'≤': r'\\leq ',
+        r'≠': r'\\neq ',
+        r'÷': r'\\div ',
+        r'±': r'\\pm ',
+    }
+    
+    for pattern, replacement in conversions.items():
+        result = re.sub(pattern, replacement, result)
+    
+    # 处理上标
+    result = re.sub(r'\^([a-zA-Z0-9]+)', r'^{\1}', result)
+    
+    return result.strip()
+
+def extract_json_from_string(text: str) -> Dict[str, Any]:
+    """
+    从可能包含其他文本的字符串中提取第一个有效的JSON对象。
+    尝试多种解析策略以提高成功率。
+    """
+    if not text or not text.strip():
+        raise json.JSONDecodeError("空的响应内容", "", 0)
+    
+    logger.debug(f"开始解析JSON，文本长度: {len(text)}")
+    
+    def fix_json_escaping(json_str: str) -> str:
+        """修复JSON字符串中的转义问题，特别是LaTeX公式中的反斜杠"""
+        try:
+            # 先尝试解析，如果成功就直接返回
+            json.loads(json_str)
+            return json_str
+        except json.JSONDecodeError:
+            # 如果失败，尝试修复转义问题
+            fixed = json_str
+            
+            # 在rationale字段值中修复反斜杠转义
+            # 查找 "rationale": "..." 部分，注意处理可能的换行和转义字符
+            pattern = r'"rationale":\s*"((?:[^"\\]|\\.)*)(?:"|\Z)'
+            
+            def fix_rationale(match):
+                rationale_value = match.group(1)
+                # 修复LaTeX公式中的反斜杠
+                # 将 \x（其中x不是有效的JSON转义字符）替换为 \\x
+                # JSON的有效转义字符: \\ \" \/ \b \f \n \r \t \uXXXX
+                fixed_value = re.sub(r'\\(?![\\"/bfnrtu])', r'\\\\', rationale_value)
+                return f'"rationale": "{fixed_value}"'
+            
+            fixed = re.sub(pattern, fix_rationale, fixed, flags=re.DOTALL)
+            
+            try:
+                json.loads(fixed)
+                logger.debug("JSON转义修复成功")
+                return fixed
+            except json.JSONDecodeError:
+                logger.debug("JSON转义修复失败，返回原始字符串")
+                return json_str
+    
+    # 策略1: 查找 ```json ... ``` 代码块（改进的正则表达式）
+    pattern = r"```json\s*(.*?)\s*```"
+    matches = re.findall(pattern, text, re.DOTALL)
+    if matches:
+        logger.debug(f"找到 {len(matches)} 个JSON代码块")
+        for i, json_str in enumerate(matches):
+            json_str = json_str.strip()
+            logger.debug(f"尝试解析JSON代码块 {i+1}: {json_str[:100]}...")
+            
+            # 尝试修复转义问题
+            fixed_json_str = fix_json_escaping(json_str)
+            
+            try:
+                result = json.loads(fixed_json_str)
+                logger.debug(f"JSON代码块 {i+1} 解析成功")
+                return result
+            except json.JSONDecodeError as e:
+                logger.warning(f"JSON代码块 {i+1} 解析失败: {e}")
+                continue
+    
+    # 策略2: 使用更准确的方式查找JSON对象
+    def find_json_objects(text):
+        """查找文本中的所有完整JSON对象"""
+        json_objects = []
+        i = 0
+        while i < len(text):
+            if text[i] == '{':
+                brace_count = 1
+                start = i
+                i += 1
+                while i < len(text) and brace_count > 0:
+                    if text[i] == '{':
+                        brace_count += 1
+                    elif text[i] == '}':
+                        brace_count -= 1
+                    i += 1
+                if brace_count == 0:
+                    json_objects.append(text[start:i])
+            else:
+                i += 1
+        return json_objects
+    
+    json_candidates = find_json_objects(text)
+    logger.debug(f"找到 {len(json_candidates)} 个JSON候选对象")
+    
+    for i, json_str in enumerate(json_candidates):
+        json_str = json_str.strip()
+        logger.debug(f"尝试解析JSON候选 {i+1}: {json_str[:100]}...")
+        
+        # 尝试修复转义问题
+        fixed_json_str = fix_json_escaping(json_str)
+        
+        try:
+            result = json.loads(fixed_json_str)
+            logger.debug(f"JSON候选 {i+1} 解析成功")
+            return result
+        except json.JSONDecodeError as e:
+            logger.warning(f"JSON候选 {i+1} 解析失败: {e}")
+            continue
+    
+    # 策略3: 直接解析整个字符串
+    try:
+        logger.debug("尝试直接解析整个字符串为JSON")
+        fixed_text = fix_json_escaping(text.strip())
+        return json.loads(fixed_text)
+    except json.JSONDecodeError as e:
+        logger.debug(f"直接解析失败: {e}")
+    
+    # 策略4: 尝试修复常见的JSON格式问题
+    try:
+        logger.debug("尝试清理后解析JSON")
+        # 移除可能的前缀和后缀文本，只保留JSON部分
+        cleaned_text = text.strip()
+        # 移除markdown代码块标记
+        cleaned_text = re.sub(r'```(?:json)?\s*', '', cleaned_text)
+        cleaned_text = re.sub(r'\s*```', '', cleaned_text)
+        # 查找第一个{到最后一个}
+        start = cleaned_text.find('{')
+        end = cleaned_text.rfind('}')
+        if start != -1 and end != -1 and end > start:
+            json_str = cleaned_text[start:end+1]
+            logger.debug(f"清理后的JSON: {json_str[:100]}...")
+            
+            # 尝试修复转义问题
+            fixed_json_str = fix_json_escaping(json_str)
+            return json.loads(fixed_json_str)
+    except json.JSONDecodeError as e:
+        logger.debug(f"清理后解析失败: {e}")
+    
+    # 所有策略都失败了
+    logger.error(f"所有JSON解析策略都失败了")
+    logger.error(f"原始文本前300字符: {repr(text[:300])}")
+    raise json.JSONDecodeError(f"尝试了多种方式都无法解析JSON", text, 0)
