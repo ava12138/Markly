@@ -5,8 +5,8 @@ from typing import List, Dict, Any, Tuple
 from openai import OpenAI
 from dotenv import load_dotenv
 import re
-from utils.text_processor import extract_json_from_string
-from core.schemas import Question
+from utils.text_processor import extract_json_from_string, simple_answer_match
+from schemas import Question
 from .base import BaseGrader
 from ..prompts import GraderPrompts
 
@@ -42,20 +42,22 @@ class APIGrader(BaseGrader):
         total_questions = len(questions)
         for i, (question, answer) in enumerate(zip(questions, student_answers)):
             st_answer = student_answers[i]
-            logger.info(f"正在通过API阅卷题目 {question.id} ({i+1}/{total_questions})...")
+            logger.info(f"正在阅卷题目 {question.id} ({i+1}/{total_questions})...")
             try:
-                prompt = self._build_prompt(question, st_answer)
-                
-                #
-                # Set temperature based on question type for more consistent results
-                temperature = 0.2 if question.question_type == 'subjective' else 0.0
-
-                response_json = self._call_api(prompt, temperature)
-                score, rationale = self._parse_response(response_json, question.score)
+                # 根据题目类型选择评分策略
+                if question.question_type == "fill_blank":
+                    # 填空题：使用正则匹配
+                    score, rationale = self._grade_fill_blank(question, st_answer)
+                else:
+                    # 其他题型：使用大模型API
+                    prompt = self._build_prompt(question, st_answer)
+                    temperature = 0.2 if question.question_type == 'subjective' else 0.0
+                    response_json = self._call_api(prompt, temperature)
+                    score, rationale = self._parse_response(response_json, question.score)
                 
                 results.append((question.id, score, rationale))
             except Exception as e:
-                logger.error(f"为题目 {question.id} API阅卷失败: {e}", exc_info=True)
+                logger.error(f"为题目 {question.id} 阅卷失败: {e}", exc_info=True)
                 results.append((question.id, 0.0, f"阅卷失败: {e}"))
             
             # Update progress
@@ -121,6 +123,33 @@ class APIGrader(BaseGrader):
         rationale = response_json.get("rationale", "未提供评分理由。")
         # 验证分数范围
         score = max(0.0, min(score, max_score))
+        return score, rationale
+
+    def _grade_fill_blank(self, question: Question, student_answer: str) -> Tuple[float, str]:
+        """
+        填空题正则匹配评分
+        """
+        if not student_answer or not student_answer.strip():
+            return 0.0, "学生未作答或答案为空"
+        
+        if not question.standard_answer or not question.standard_answer.strip():
+            logger.warning(f"题目 {question.id} 没有标准答案，无法进行正则匹配评分")
+            return 0.0, "题目缺少标准答案，无法评分"
+        
+        # 使用正则匹配
+        is_match = simple_answer_match(
+            student_answer=student_answer,
+            standard_answer=question.standard_answer,
+            question_id=question.id
+        )
+        
+        if is_match:
+            score = question.score
+            rationale = f"[正则] 答案正确。学生答案与标准答案相符。"
+        else:
+            score = 0.0
+            rationale = f"[正则] 答案错误。学生答案与标准答案不相符。"
+        
         return score, rationale
 
     def _build_prompt(self, question: Question, student_answer: str) -> str:

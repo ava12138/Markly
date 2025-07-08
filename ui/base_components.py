@@ -6,92 +6,21 @@ from __future__ import annotations
 """
 
 import logging
-from pathlib import Path
-from typing import Optional, List
+from typing import List
 
 import streamlit as st
-from dataclasses import dataclass
-
-from utils.config_manager import ConfigManager
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class UIConfig:
-    """UI 配置类，集中管理可调布局与样式参数"""
-
-    # 文本区域高度
-    ocr_result_height: int = 350
-    question_content_height: int = 120
-    explanation_height: int = 120
-    ocr_display_height: int = 300
-    content_preview_height: int = 350
-
-    # 图片显示
-    fill_blank_image_width: int = 400
-    subjective_image_max_width: int = 500
-    logo_use_container_width: bool = True
-
-    # 列布局
-    question_editor_content_ratio: float = 0.85
-    question_editor_button_ratio: float = 0.15
-    question_editor_main_ratio: int = 2
-    question_editor_settings_ratio: int = 1
-    title_delete_ratio: float = 0.9
-    delete_button_ratio: float = 0.1
-
-    # 坐标输入列
-    coordinate_columns: int = 4
-
-    @classmethod
-    def from_env(cls) -> "UIConfig":
-        """环境变量读取，允许通过 .env 或系统环境覆盖默认 UI 参数"""
-        import os
-
-        def _env_int(name: str, default: int) -> int:
-            return int(os.getenv(name, default))
-
-        def _env_float(name: str, default: float) -> float:
-            return float(os.getenv(name, default))
-
-        def _env_bool(name: str, default: bool) -> bool:
-            return os.getenv(name, str(default)).lower() == "true"
-
-        return cls(
-            ocr_result_height=_env_int("UI_OCR_RESULT_HEIGHT", 350),
-            question_content_height=_env_int("UI_QUESTION_CONTENT_HEIGHT", 120),
-            explanation_height=_env_int("UI_EXPLANATION_HEIGHT", 120),
-            ocr_display_height=_env_int("UI_OCR_DISPLAY_HEIGHT", 300),
-            content_preview_height=_env_int("UI_CONTENT_PREVIEW_HEIGHT", 350),
-            fill_blank_image_width=_env_int("UI_FILL_BLANK_IMAGE_WIDTH", 400),
-            subjective_image_max_width=_env_int("UI_SUBJECTIVE_IMAGE_MAX_WIDTH", 500),
-            logo_use_container_width=_env_bool("UI_LOGO_USE_CONTAINER_WIDTH", True),
-            question_editor_content_ratio=_env_float("UI_QUESTION_EDITOR_CONTENT_RATIO", 0.85),
-            question_editor_button_ratio=_env_float("UI_QUESTION_EDITOR_BUTTON_RATIO", 0.15),
-            question_editor_main_ratio=_env_int("UI_QUESTION_EDITOR_MAIN_RATIO", 2),
-            question_editor_settings_ratio=_env_int("UI_QUESTION_EDITOR_SETTINGS_RATIO", 1),
-            title_delete_ratio=_env_float("UI_TITLE_DELETE_RATIO", 0.9),
-            delete_button_ratio=_env_float("UI_DELETE_BUTTON_RATIO", 0.1),
-            coordinate_columns=_env_int("UI_COORDINATE_COLUMNS", 4),
-        )
 
 
 class BaseUIComponents:
     """纯 UI 组件基类：负责全局 CSS 注入与公共方法，不直接涉及业务逻辑。"""
 
-    def __init__(self, project_root: Path, ui_config: Optional[UIConfig] = None):
-        self.project_root = project_root
-        self.config_manager = ConfigManager(project_root)
-        self.ui_config = ui_config or UIConfig.from_env()
-
-        # 基础样式注入
-        self._apply_custom_css()
-
     # ------------------------------------------------------------------
     # 公共工具
     # ------------------------------------------------------------------
-    def _apply_custom_css(self) -> None:
+    @staticmethod
+    def _apply_custom_css() -> None:
         """向 Streamlit 注入统一 CSS。"""
         custom_css = """
         <style>
@@ -182,7 +111,8 @@ class BaseUIComponents:
     # ------------------------------------------------------------------
     # 公共展示方法
     # ------------------------------------------------------------------
-    def display_env_config_warning(self, missing_vars: List[str]):
+    @staticmethod
+    def display_env_config_warning(missing_vars: List[str]):
         """当缺失环境变量时，给出统一告警与示例"""
         if not missing_vars:
             return

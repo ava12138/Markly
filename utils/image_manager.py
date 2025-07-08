@@ -9,11 +9,7 @@ from typing import List, Union, Optional, Dict, Tuple
 from PIL import Image
 
 # 使用后端客户端
-from utils.backend_client import (
-    get_exam_detail,
-    list_students as api_list_students,
-    list_images_by_student,
-)
+from utils.api_client import api_client
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +78,7 @@ class ImageManager:
             包含学生信息的字典 (e.g., {'id': 1, 'secret_code': '...'}), 或 None.
         """
         try:
-            students = api_list_students(exam_id=exam_id)
+            students = api_client.list_students(exam_id=exam_id)
             if not students:
                 logger.warning(f"考试 '{exam_id}' 未找到任何学生记录。")
                 return None
@@ -118,14 +114,14 @@ class ImageManager:
 
             # 1. 缓存试卷信息（用于解析图片根目录）
             if exam_id not in ImageManager._exam_cache:
-                exam_detail = get_exam_detail(exam_id=exam_id)
+                exam_detail = api_client.get_exam_detail(exam_id=exam_id)
                 if not exam_detail:
                     logger.error(f"获取试卷信息失败: exam_id='{exam_id}'")
                     return []
                 ImageManager._exam_cache[exam_id] = exam_detail
 
             exam_detail = ImageManager._exam_cache[exam_id]
-            from core.schemas import ExamPaper
+            from schemas import ExamPaper
             paper = ExamPaper(**exam_detail)
 
             if not paper.img_root_path:
@@ -136,7 +132,7 @@ class ImageManager:
 
             # 2. 若尚未缓存该学生所有图片，先拉取一次
             if cache_key not in ImageManager._student_all_image_cache:
-                ImageManager._student_all_image_cache[cache_key] = list_images_by_student(
+                ImageManager._student_all_image_cache[cache_key] = api_client.list_images_by_student(
                     exam_id, student_id, question_id=None
                 )
 

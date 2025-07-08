@@ -6,7 +6,7 @@ import subprocess
 import json
 from typing import List, Tuple
 
-from core.schemas import Question
+from schemas import Question
 from .base import BaseGrader
 
 logging.basicConfig(level=logging.INFO)

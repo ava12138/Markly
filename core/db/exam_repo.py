@@ -8,7 +8,7 @@ from typing import Dict, Optional, TYPE_CHECKING
 import logging
 import json
 
-from core.schemas import ExamPaper
+from schemas import ExamPaper
 from .manager import DatabaseManager
 from .question_repo import list_questions_by_exam
 from . import DB_PATH
@@ -23,61 +23,10 @@ __all__ = [
 ]
 
 if TYPE_CHECKING:
-    from core.schemas import ExamPaper
+    from schemas import ExamPaper
 
 
-def _get_db() -> DatabaseManager:
-    return DatabaseManager(DB_PATH)
-
-
-def _insert_questions_for_paper(db: DatabaseManager, exam_paper: "ExamPaper") -> None:
-    """内部辅助函数：将 ExamPaper 对象中的题目列表插入数据库。"""
-    questions_to_insert = []
-    for q in exam_paper.questions:
-        questions_to_insert.append((
-            exam_paper.id,
-            q.id,
-            q.content,
-            q.standard_answer,
-            q.score,
-            q.question_type,
-            q.num_blanks,
-            q.explanation,
-            json.dumps(q.crop_coordinates if q.crop_coordinates else {}, ensure_ascii=False)
-        ))
-
-    if questions_to_insert:
-        db.conn.executemany(
-            """
-            INSERT INTO questions (exam_id, question_id, content, standard_answer, score, question_type, num_blanks, explanation, crop_coordinates)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            questions_to_insert
-        )
-        logger.info(f"成功为试卷 '{exam_paper.id}' 插入 {len(questions_to_insert)} 条题目记录。")
-
-
-def exam_exists(exam_id: str) -> bool:
-    """
-    检查具有指定ID的试卷是否存在于数据库中。
-    
-    Args:
-        exam_id: 要检查的试卷ID。
-        
-    Returns:
-        如果试卷存在，则返回 True，否则返回 False。
-    """
-    db = _get_db()
-    try:
-        cursor = db.conn.execute("SELECT 1 FROM exams WHERE exam_id = ? LIMIT 1", (exam_id,))
-        result = cursor.fetchone()
-        return result is not None
-    except Exception as e:
-        logger.error(f"检查试卷 '{exam_id}' 是否存在时出错: {e}", exc_info=True)
-        return False
-    finally:
-        db.close()
-
+# ==================== Backend API 客户端相关 ====================
 
 def get_exam_paper(exam_id: str) -> Optional["ExamPaper"]:
     """按 ID 获取单份试卷模板。"""
@@ -106,6 +55,52 @@ def get_exam_paper(exam_id: str) -> Optional["ExamPaper"]:
     db.close()
     return paper
 
+
+def list_exam_papers() -> Dict[str, "ExamPaper"]:
+    """列出所有考试/试卷模板。"""
+    db = _get_db()
+    # 查询所有 exams，包含 img_root_path
+    exams_rows = db.conn.execute(
+        "SELECT exam_id, name, description, total_score, img_root_path FROM exams;"
+    ).fetchall()
+    
+    papers = {}
+    for e_row in exams_rows:
+        exam_id = e_row[0]
+        papers[exam_id] = ExamPaper(
+            id=exam_id,
+            name=e_row[1],
+            description=e_row[2],
+            total_score=e_row[3],
+            img_root_path=e_row[4],  # 填充 img_root_path
+            questions=list_questions_by_exam(exam_id),
+        )
+    return papers
+
+
+def exam_exists(exam_id: str) -> bool:
+    """
+    检查具有指定ID的试卷是否存在于数据库中。
+    
+    Args:
+        exam_id: 要检查的试卷ID。
+        
+    Returns:
+        如果试卷存在，则返回 True，否则返回 False。
+    """
+    db = _get_db()
+    try:
+        cursor = db.conn.execute("SELECT 1 FROM exams WHERE exam_id = ? LIMIT 1", (exam_id,))
+        result = cursor.fetchone()
+        return result is not None
+    except Exception as e:
+        logger.error(f"检查试卷 '{exam_id}' 是否存在时出错: {e}", exc_info=True)
+        return False
+    finally:
+        db.close()
+
+
+# ==================== Scripts 脚本相关 ====================
 
 def save_exam_paper(exam_paper: "ExamPaper", img_root_path: Optional[str] = None) -> None:
     """保存（新增或更新）试卷模板到数据库。
@@ -143,23 +138,34 @@ def save_exam_paper(exam_paper: "ExamPaper", img_root_path: Optional[str] = None
     db.close()
 
 
-def list_exam_papers() -> Dict[str, "ExamPaper"]:
-    """列出所有考试/试卷模板。"""
-    db = _get_db()
-    # 查询所有 exams，包含 img_root_path
-    exams_rows = db.conn.execute(
-        "SELECT exam_id, name, description, total_score, img_root_path FROM exams;"
-    ).fetchall()
-    
-    papers = {}
-    for e_row in exams_rows:
-        exam_id = e_row[0]
-        papers[exam_id] = ExamPaper(
-            id=exam_id,
-            name=e_row[1],
-            description=e_row[2],
-            total_score=e_row[3],
-            img_root_path=e_row[4],  # 填充 img_root_path
-            questions=list_questions_by_exam(exam_id),
+# ==================== 内部辅助函数 ====================
+
+def _get_db() -> DatabaseManager:
+    return DatabaseManager(DB_PATH)
+
+
+def _insert_questions_for_paper(db: DatabaseManager, exam_paper: "ExamPaper") -> None:
+    """内部辅助函数：将 ExamPaper 对象中的题目列表插入数据库。"""
+    questions_to_insert = []
+    for q in exam_paper.questions:
+        questions_to_insert.append((
+            exam_paper.id,
+            q.id,
+            q.content,
+            q.standard_answer,
+            q.score,
+            q.question_type,
+            q.num_blanks,
+            q.explanation,
+            json.dumps(q.crop_coordinates if q.crop_coordinates else {}, ensure_ascii=False)
+        ))
+
+    if questions_to_insert:
+        db.conn.executemany(
+            """
+            INSERT INTO questions (exam_id, question_id, content, standard_answer, score, question_type, num_blanks, explanation, crop_coordinates)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            questions_to_insert
         )
-    return papers
+        logger.info(f"成功为试卷 '{exam_paper.id}' 插入 {len(questions_to_insert)} 条题目记录。")

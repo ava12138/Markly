@@ -7,6 +7,8 @@ from __future__ import annotations
 from typing import List, Optional
 from pydantic import BaseModel, Field
 
+from schemas import ExamPaper
+
 
 class OCRRequest(BaseModel):
     """OCR 请求的查询参数部分（除文件外）。"""
@@ -34,6 +36,7 @@ class GradeRequest(BaseModel):
     student_id: int
     answers: List[AnswerItem]
     mode: str = "local"
+    user_id: Optional[int] = None  # 操作用户ID，用于记录历史
 
 
 class GradeItem(BaseModel):
@@ -74,6 +77,12 @@ class ExamsResponse(BaseModel):
     exams: List[ExamInfo]
 
 
+class ExamCreationRequest(BaseModel):
+    """创建或更新试卷的请求体。"""
+    exam_paper: ExamPaper
+    img_root_path: Optional[str] = Field(None, description="图片根目录的绝对路径")
+
+
 class StudentInfo(BaseModel):
     """学生信息摘要。"""
 
@@ -107,4 +116,67 @@ class ImagesResponse(BaseModel):
     """/images/{exam_id} 端点的返回结构。"""
 
     exam_id: str = Field(..., description="考试 ID")
-    images: List[ImageInfo] 
+    images: List[ImageInfo]
+
+
+# ===== 认证相关 API 模型 =====
+
+class LoginRequest(BaseModel):
+    """用户登录请求"""
+    username: str = Field(..., description="用户名")
+    password: str = Field(..., description="密码")
+
+
+class LoginResponse(BaseModel):
+    """用户登录响应"""
+    access_token: str = Field(..., description="访问令牌")
+    token_type: str = Field(default="bearer", description="令牌类型")
+    user: "UserInfo" = Field(..., description="用户信息")
+
+
+class RegisterRequest(BaseModel):
+    """用户注册请求"""
+    username: str = Field(..., description="用户名", min_length=3, max_length=50)
+    password: str = Field(..., description="密码", min_length=4)
+    full_name: Optional[str] = Field(default=None, description="真实姓名")
+
+
+class UserInfo(BaseModel):
+    """用户信息（不包含敏感信息）"""
+    id: int = Field(..., description="用户ID")
+    username: str = Field(..., description="用户名")
+    full_name: Optional[str] = Field(default=None, description="真实姓名")
+    role: str = Field(..., description="用户角色")
+    is_active: bool = Field(..., description="是否激活")
+    created_at: Optional[str] = Field(default=None, description="创建时间")
+
+
+class UsersResponse(BaseModel):
+    """用户列表响应"""
+    users: List[UserInfo]
+
+
+class MessageResponse(BaseModel):
+    """通用消息响应"""
+    message: str = Field(..., description="响应消息")
+
+
+class GradingHistoryInfo(BaseModel):
+    """阅卷历史信息"""
+    id: int = Field(..., description="历史记录ID")
+    exam_id: str = Field(..., description="考试ID")
+    student_id: int = Field(..., description="学生ID")
+    question_id: int = Field(..., description="题目ID")
+    user_id: int = Field(..., description="操作用户ID")
+    operation_type: str = Field(..., description="操作类型")
+    old_value: Optional[str] = Field(default=None, description="旧值")
+    new_value: Optional[str] = Field(default=None, description="新值")
+    old_score: Optional[float] = Field(default=None, description="旧分数")
+    new_score: Optional[float] = Field(default=None, description="新分数")
+    operation_timestamp: str = Field(..., description="操作时间")
+
+
+class GradingHistoryResponse(BaseModel):
+    """阅卷历史响应"""
+    exam_id: str = Field(..., description="考试ID")
+    history: List[GradingHistoryInfo] 

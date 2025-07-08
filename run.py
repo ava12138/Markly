@@ -7,13 +7,18 @@ import sys
 import os
 from pathlib import Path
 import socket
+from dotenv import load_dotenv
+
+# 首先加载环境变量
+project_root = Path(__file__).parent
+load_dotenv(project_root / ".env")
 
 # 将项目根目录添加到Python路径
 # 这样可以确保在任何地方运行脚本时都能正确导入模块
-project_root = Path(__file__).parent
-sys.path.insert(0, str(project_root))
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
 
-from utils.gpu import get_free_gpu
+from utils.gpu_manager import get_free_gpu
 
 def find_free_port(start_port=8501, max_ports=50):
     """
@@ -32,17 +37,9 @@ def check_requirements():
 
     # 检查.env文件
     env_file = project_root / '.env'
-    example_env_file = project_root / '.env.example'
     if not env_file.exists():
-        if example_env_file.exists():
-            print(f"⚠️  未找到.env文件，将从.env.example创建。")
-            import shutil
-            shutil.copy(example_env_file, env_file)
-            print("✅ 已创建.env文件，请打开并填入你的DEEPSEEK_API_KEY。")
-            # 首次创建时，提示用户后可以继续，但后续步骤可能会因缺少key而失败
-        else:
-            print("❌ 未找到.env或.env.example文件。请创建一个.env文件并配置API密钥。")
-            return False
+        print("❌ 未找到.env文件。请创建一个.env文件并配置API密钥。")
+        return False
 
     # 检查data目录
     data_dir = project_root / 'data'
@@ -60,21 +57,6 @@ def check_requirements():
     print("✅ 环境检查完成。")
     return True
 
-# def install_dependencies():
-#     """安装依赖"""
-#     print("📦 正在检查并安装依赖包...")
-#     requirements_file = project_root / 'requirements.txt'
-#     try:
-#         subprocess.check_call(
-#             [sys.executable, "-m", "pip", "install", "-r", str(requirements_file)],
-#             stdout=subprocess.DEVNULL, # 隐藏成功的输出
-#             stderr=subprocess.PIPE
-#         )
-#         print("✅ 依赖安装完成。")
-#         return True
-#     except subprocess.CalledProcessError as e:
-#         print(f"❌ 依赖安装失败: {e.stderr.decode()}")
-#         return False
 
 def run_app():
     """启动应用"""
@@ -98,7 +80,7 @@ def run_app():
 
     print(f"✅ 将使用端口 {port}。")
 
-    app_file = project_root / '智慧阅卷.py'
+    app_file = project_root / '智慧阅卷-登录.py'
     try:
         # 使用 os.chdir 确保streamlit在正确的项目根目录运行
         os.chdir(project_root)
@@ -115,17 +97,17 @@ def run_app():
              print("⚠️ 无法获取局域网IP，请手动查询。")
         print("-" * 50)
 
+        command = [
+            sys.executable,
+            "-m",
+            "streamlit",
+            "run",
+            str(app_file),
+            "--server.port",
+            str(port)
+        ]
+        subprocess.run(command, check=True)
 
-        subprocess.run(
-            [
-                sys.executable, "-m", "streamlit", "run", str(app_file),
-                "--server.address", "0.0.0.0",
-                "--server.port", str(port)
-            ],
-            check=True
-        )
-    except KeyboardInterrupt:
-        print("\n👋 系统已关闭。")
     except Exception as e:
         print(f"❌ 启动失败: {e}")
 
@@ -139,11 +121,6 @@ def main():
     if not check_requirements():
         print("\n❌ 环境检查失败，请解决上述问题后重试。")
         return
-
-    # # 安装依赖
-    # if not install_dependencies():
-    #     print("\n❌ 依赖安装失败，请检查您的pip和Python环境。")
-    #     return
 
     # 启动应用
     run_app()

@@ -3,7 +3,7 @@
 """
 from abc import ABC, abstractmethod
 from typing import List, Tuple
-from core.schemas import Question
+from schemas import Question
 
 class BaseGrader(ABC):
     """

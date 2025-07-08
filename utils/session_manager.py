@@ -10,49 +10,98 @@ from pathlib import Path
 import asyncio  # 新增: 支持并发任务运行
 from functools import partial  # 新增: 为异步任务构造器提供 partial
 
-from utils.backend_client import get_student_results as api_get_student_results
+from utils.api_client import api_client
 from utils.backend_client_async import async_list_exams, async_get_exam_detail  # 新增: 异步客户端
-
-# 仅在本地离线模式下需要这些导入，可后续彻底删除
-# from core.db.result_repo import get_ocr_results_for_student, DB_PATH
-
-from core.ocr import RECOGNIZER_MAP
-from core.graders import GRADER_MAP
-from utils import load_exam_paper
+from utils.file_loader import load_exam_paper
+from schemas import UIConfig 
+from utils.config_manager import ConfigManager as CfgManager
 
 logger = logging.getLogger(__name__)
 
 class SessionManager:
-    """会话状态管理类"""
+    """会话状态管理类
+
+    注意：从 2025-07 起，统一在 `initialize_base_session_state(project_root)` 中
+    初始化并缓存 ConfigManager，避免各页面重复实例化。"""
     
     @staticmethod
-    def initialize_unified_session_state(project_root: Path = None):
+    def initialize_base_session_state(project_root: "Path | None" = None):
         """
-        统一初始化会话状态，支持智慧阅卷和试卷录入两个模块
-        
+        初始化所有页面通用的 SessionState 字段。
+
         Args:
-            project_root: 项目根目录路径（智慧阅卷需要，试卷录入可选）
+            project_root: 项目根目录 `Path`。若为 ``None``，则默认使用当前工作目录。
         """
-        # 通用状态初始化
-        if 'current_ocr_mode' not in st.session_state:
-            st.session_state.current_ocr_mode = list(RECOGNIZER_MAP.keys())[0] if RECOGNIZER_MAP else None
-        if 'current_grader_mode' not in st.session_state:
-            st.session_state.current_grader_mode = list(GRADER_MAP.keys())[0] if GRADER_MAP else None
+        from pathlib import Path as _Path  # 延迟导入以降低启动开销
+
+        # -------- ConfigManager --------
+        if 'config_manager' not in st.session_state:
+            pr = project_root or _Path.cwd()
+            st.session_state.config_manager = CfgManager(pr)
+
+        # -------- UIConfig --------
+        if 'ui_config' not in st.session_state:
+            st.session_state.ui_config = UIConfig.from_env()
+        if 'user' not in st.session_state:
+            st.session_state.user = None
+        # 学生密号 ↔ 学生ID 映射
+        if 'student_id_map' not in st.session_state:
+            st.session_state.student_id_map = SessionManager.load_student_id_map()
+        if 'student_code_map' not in st.session_state:
+            st.session_state.student_code_map = SessionManager.load_student_code_map()
+        # 通用缓存
+        if 'student_cache' not in st.session_state:
+            st.session_state.student_cache = {}
         if 'env_config_cache' not in st.session_state:
             st.session_state.env_config_cache = None
-            
-        # 智慧阅卷状态初始化
-        if project_root:
-            if 'exam_papers' not in st.session_state:
-                st.session_state.exam_papers = SessionManager.load_available_papers(project_root / "data")
-            if 'selected_paper_id' not in st.session_state:
-                st.session_state.selected_paper_id = None
-        
-        # 确保 grading_states 总是存在
+        # -------- 默认 OCR / Grader 模式（remote 优先） --------
+        # 由于 utils 层禁止直接依赖 core，这里只设置占位 None；
+        # 页面层若检测到 None，应按 ['remote', 'api', 'local'] 规则设定默认值。
+        if 'current_ocr_mode' not in st.session_state:
+            st.session_state.current_ocr_mode = None
+        if 'current_grader_mode' not in st.session_state:
+            st.session_state.current_grader_mode = None
+
+    @staticmethod
+    def load_student_id_map():
+        """
+        加载学生密号到ID的映射（可从API或本地加载，示例返回空字典）。
+        """
+        try:
+            students = api_client.list_students()
+            return {stu['secret_code']: stu['id'] for stu in students}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def load_student_code_map():
+        """
+        加载学生ID到密号的映射（可从API或本地加载，示例返回空字典）。
+        """
+        try:
+            students = api_client.list_students()
+            return {stu['id']: stu['secret_code'] for stu in students}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def initialize_grading_page_state(project_root: Path):
+        """
+        初始化阅卷页面专属字段。
+        """
+        # 注意：current_ocr_mode 和 current_grader_mode 的初始化已移至页面
+        if 'exam_papers' not in st.session_state:
+            st.session_state.exam_papers = SessionManager.load_available_papers(project_root / "data")
+        if 'selected_paper_id' not in st.session_state:
+            st.session_state.selected_paper_id = None
         if 'grading_states' not in st.session_state:
             st.session_state.grading_states = {}
-            
-        # 试卷录入状态初始化
+
+    @staticmethod
+    def initialize_paper_input_page_state():
+        """
+        初始化试卷录入页面专属字段。
+        """
         paper_input_keys = {
             'ocr_text_paper': "",
             'ocr_text_answer': "",
@@ -63,6 +112,38 @@ class SessionManager:
         for key, default_value in paper_input_keys.items():
             if key not in st.session_state:
                 st.session_state[key] = default_value
+
+    @staticmethod
+    def initialize_user_management_page_state():
+        """
+        初始化用户管理页面专属字段。
+        """
+        if 'user_list' not in st.session_state:
+            try:
+                st.session_state.user_list = api_client.list_users()
+            except Exception:
+                st.session_state.user_list = []
+
+    @staticmethod
+    def get_student_info_cached(student_id: int) -> Dict[str, Any]:
+        """
+        获取学生信息，优先使用会话缓存。
+        如果缓存中没有，则通过API获取并存入缓存。
+        """
+        if student_id not in st.session_state.student_cache:
+            try:
+                logger.debug(f"缓存未命中，正在通过API获取学生 {student_id} 的信息...")
+                info = api_client.get_student_info(student_id)
+                st.session_state.student_cache[student_id] = info
+            except Exception as e:
+                logger.error(f"通过API获取学生 {student_id} 信息失败: {e}", exc_info=True)
+                # 缓存失败结果，避免在同一会话中反复尝试失败的API调用
+                st.session_state.student_cache[student_id] = {
+                    "id": student_id,
+                    "secret_code": f"加载失败 (ID: {student_id})",
+                    "error": str(e)
+                }
+        return st.session_state.student_cache[student_id]
 
     @staticmethod
     def get_question_state(question_id: int) -> Dict[str, Any]:
@@ -125,7 +206,7 @@ class SessionManager:
                 # ② 并发获取每份试卷详情（使用 partial 构造零参可调用）
                 detail_tasks = [partial(async_get_exam_detail, info["exam_id"]) for info in exam_infos]
                 details = SessionManager._run_async_tasks(detail_tasks)
-                from core.schemas import ExamPaper
+                from schemas import ExamPaper
                 for paper_json in details:
                     papers[paper_json["id"]] = ExamPaper(**paper_json)
                 if papers:
@@ -190,17 +271,30 @@ class SessionManager:
     @staticmethod
     def get_cached_recognizer(mode: str, **kwargs):
         """获取OCR识别器实例，确保服务实例的复用"""
-        from core.ocr.providers import LocalRecognizer, CloudAPIRecognizer, FastAPIRemoteRecognizer
+        # 动态导入识别器类，支持无GPU环境
+        recognizer_classes = {}
         
-        # OCR识别器映射表
-        recognizer_classes = {
-            "local": LocalRecognizer,
-            "api": CloudAPIRecognizer,
-            "remote": FastAPIRemoteRecognizer,
-        }
+        try:
+            from core.ocr.providers import CloudAPIRecognizer, FastAPIRemoteRecognizer
+            recognizer_classes["api"] = CloudAPIRecognizer
+            recognizer_classes["remote"] = FastAPIRemoteRecognizer
+        except ImportError:
+            pass
+        
+        # 检查是否启用本地GPU模式
+        import os
+        enable_local_gpu = os.getenv("ENABLE_LOCAL_GPU", "true").lower() == "true"
+        
+        if enable_local_gpu:
+            try:
+                from core.ocr.providers import LocalRecognizer
+                recognizer_classes["local"] = LocalRecognizer
+            except ImportError:
+                pass
         
         if mode not in recognizer_classes:
-            raise ValueError(f"未知的OCR识别器模式: '{mode}'. 可用模式: {list(recognizer_classes.keys())}")
+            available_modes = list(recognizer_classes.keys())
+            raise ValueError(f"未知的OCR识别器模式: '{mode}'. 可用模式: {available_modes}")
         
         recognizer_class = recognizer_classes[mode]
         
@@ -272,7 +366,7 @@ class SessionManager:
         """
 
         try:
-            results = api_get_student_results(exam_id, student_id)
+            results = api_client.get_student_results(exam_id, student_id)
         except Exception as e:
             logger.error(f"获取学生 {student_id} 结果失败: {e}")
             return

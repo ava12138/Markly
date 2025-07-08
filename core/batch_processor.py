@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from core.ocr import perform_ocr
 from core.graders import perform_grade
-from core.schemas import ExamPaper, OcrResult, Question, GradeResult
+from schemas import ExamPaper, OcrResult, Question, GradeResult
 from core.db import (
     get_exam_paper,
     upsert_ocr_result,

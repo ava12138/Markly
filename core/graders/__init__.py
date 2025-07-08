@@ -9,7 +9,7 @@ from .api_grader import APIGrader
 from .local_grader import LocalGrader
 from .curl_grader import CurlGrader
 from .fastapi_remote import FastAPIRemoteGrader
-from core.schemas import Question, GradeResult
+from schemas import Question, GradeResult
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +81,7 @@ def perform_grade(
     Args:
         questions (List[Question]): 问题对象列表。
         answers (List[str]): 对应的学生答案列表。
-        mode (str): 阅卷器模式 (e.g., "api", "vllm")。
+        mode (str): 阅卷器模式 (e.g., "api", "remote", "local")。
         exam_id (str): 考试ID。
         student_id (int): 学生ID。
         **kwargs: 传递给阅卷器构造函数的额外参数。

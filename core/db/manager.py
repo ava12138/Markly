@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from core.schemas import ExamPaper  # 用于类型检查与IDE补全
+    from schemas import ExamPaper  # 用于类型检查与IDE补全
 
 logger = logging.getLogger(__name__)
 
@@ -122,15 +122,92 @@ class DatabaseManager:
                 recognized_text TEXT,
                 score REAL,
                 grader_comment TEXT,
+                created_by INTEGER,
+                updated_by INTEGER,
+                created_at TIMESTAMP DEFAULT (datetime('now', '+8 hours')),
+                updated_at TIMESTAMP DEFAULT (datetime('now', '+8 hours')),
                 UNIQUE (exam_id, student_id, question_id),
                 FOREIGN KEY (exam_id) REFERENCES exams (exam_id) ON DELETE CASCADE,
-                FOREIGN KEY (student_id) REFERENCES students (id) ON DELETE CASCADE
+                FOREIGN KEY (student_id) REFERENCES students (id) ON DELETE CASCADE,
+                FOREIGN KEY (created_by) REFERENCES users (id),
+                FOREIGN KEY (updated_by) REFERENCES users (id)
+            );
+            """
+        )
+
+        # users 表
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                full_name TEXT,
+                role TEXT NOT NULL DEFAULT 'reviewer',
+                is_active BOOLEAN NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT (datetime('now', '+8 hours')),
+                updated_at TIMESTAMP DEFAULT (datetime('now', '+8 hours'))
+            );
+            """
+        )
+
+        # user_sessions 表
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                session_token TEXT UNIQUE NOT NULL,
+                expires_at TIMESTAMP NOT NULL,
+                created_at TIMESTAMP DEFAULT (datetime('now', '+8 hours'))
+            );
+            """
+        )
+
+        # grading_history 表
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS grading_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                exam_id TEXT NOT NULL,
+                student_id INTEGER NOT NULL,
+                question_id INTEGER NOT NULL,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                operation_type TEXT NOT NULL,
+                old_value TEXT,
+                new_value TEXT,
+                old_score REAL,
+                new_score REAL,
+                operation_timestamp TIMESTAMP DEFAULT (datetime('now', '+8 hours'))
             );
             """
         )
 
         self.conn.commit()
         logger.debug("表结构检查完成 (CREATE TABLE IF NOT EXISTS)。")
+
+    def _set_update_triggers(self, cursor: sqlite3.Cursor):
+        """为需要自动更新 updated_at 时间戳的表创建触发器。"""
+        # users 表的触发器
+        cursor.execute("""
+        CREATE TRIGGER IF NOT EXISTS update_users_updated_at
+        AFTER UPDATE ON users
+        FOR EACH ROW
+        BEGIN
+            UPDATE users SET updated_at = (datetime('now', '+8 hours')) WHERE id = OLD.id;
+        END;
+        """)
+        
+        # results 表的触发器
+        cursor.execute("""
+        CREATE TRIGGER IF NOT EXISTS update_results_updated_at
+        AFTER UPDATE ON results
+        FOR EACH ROW
+        BEGIN
+            UPDATE results SET updated_at = (datetime('now', '+8 hours')) WHERE id = OLD.id;
+        END;
+        """)
+        logger.info("数据库 `updated_at` 触发器已设置。")
 
     def _check_and_migrate_database(self, cursor) -> None:
         """检查并执行数据库迁移（仅用于从旧版本升级）。"""
@@ -179,14 +256,46 @@ class DatabaseManager:
                     recognized_text TEXT,
                     score REAL,
                     grader_comment TEXT,
+                    created_by INTEGER,
+                    updated_by INTEGER,
+                    created_at TIMESTAMP DEFAULT (datetime('now', '+8 hours')),
+                    updated_at TIMESTAMP DEFAULT (datetime('now', '+8 hours')),
                     UNIQUE (exam_id, student_id, question_id),
                     FOREIGN KEY (exam_id) REFERENCES exams (exam_id) ON DELETE CASCADE,
-                    FOREIGN KEY (student_id) REFERENCES students (id) ON DELETE CASCADE
+                    FOREIGN KEY (student_id) REFERENCES students (id) ON DELETE CASCADE,
+                    FOREIGN KEY (created_by) REFERENCES users (id),
+                    FOREIGN KEY (updated_by) REFERENCES users (id)
                 );
                 """
             )
             self.conn.commit()
             logger.info("results表外键结构修复完成。")
+
+        # 迁移3: 为 results 表添加审计字段
+        cursor.execute("PRAGMA table_info(results)")
+        columns = [row[1] for row in cursor.fetchall()]
+        missing_columns = []
+        
+        if 'created_by' not in columns:
+            missing_columns.append(('created_by', 'INTEGER'))
+        if 'updated_by' not in columns:
+            missing_columns.append(('updated_by', 'INTEGER'))
+        if 'created_at' not in columns:
+            missing_columns.append(('created_at', 'TIMESTAMP DEFAULT (datetime(''now'', ''+8 hours''))'))
+        if 'updated_at' not in columns:
+            missing_columns.append(('updated_at', 'TIMESTAMP DEFAULT (datetime(''now'', ''+8 hours''))'))
+        
+        if missing_columns:
+            logger.info("正在迁移数据库：为results表添加审计字段...")
+            for col_name, col_type in missing_columns:
+                try:
+                    cursor.execute(f"ALTER TABLE results ADD COLUMN {col_name} {col_type}")
+                    logger.info(f"已添加列: results.{col_name}")
+                except Exception as e:
+                    logger.error(f"添加列 {col_name} 失败: {e}")
+            
+            self.conn.commit()
+            logger.info("数据库迁移完成: results表审计字段已添加")
 
     # ---------------------------------------------------------
     #               试卷与题目相关操作

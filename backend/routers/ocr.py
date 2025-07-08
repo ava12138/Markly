@@ -8,7 +8,7 @@ from PIL import Image
 import base64
 
 from core.ocr import perform_ocr
-from core.schemas import OcrResult
+from schemas import OcrResult
 from core.db import upsert_ocr_result
 from ..schemas import OCRResponse
 

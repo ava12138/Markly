@@ -95,14 +95,113 @@
 | recognized_text | TEXT | OCR 识别结果 |
 | score | REAL | 阅卷得分 |
 | grader_comment | TEXT | 给分理由 / 评语 |
+| created_by | INTEGER FK | 创建用户ID，关联 users 表 |
+| updated_by | INTEGER FK | 最后更新用户ID，关联 users 表 |
+| created_at | TIMESTAMP | 创建时间，默认当前时间 |
+| updated_at | TIMESTAMP | 更新时间，默认当前时间 |
 | **UNIQUE (exam_id, student_id, question_id)** | | 三者组合唯一，避免重复写入 |
+
+## 6. users（用户表）
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| id | INTEGER PK | 自增主键 |
+| username | TEXT UNIQUE | 用户名，必须唯一 |
+| password_hash | TEXT | 密码哈希值 |
+| full_name | TEXT | 真实姓名，可为空 |
+| role | TEXT | 用户角色：`admin`/`teacher`/`reviewer` |
+| is_active | BOOLEAN | 是否激活，默认 TRUE |
+| created_at | TIMESTAMP | 创建时间，默认当前时间 |
+| updated_at | TIMESTAMP | 更新时间，默认当前时间 |
+
+### 用户角色说明
+- **admin（管理员）**：全部功能访问权限，包括用户管理
+- **teacher（教师）**：阅卷 + 试卷录入权限
+- **reviewer（评阅员）**：仅阅卷权限
+
+## 7. user_sessions（用户会话表）
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| id | INTEGER PK | 自增主键 |
+| user_id | INTEGER FK | 关联用户ID |
+| session_token | TEXT UNIQUE | 会话令牌，用于认证 |
+| expires_at | TIMESTAMP | 过期时间 |
+| created_at | TIMESTAMP | 创建时间，默认当前时间 |
+
+## 8. grading_history（阅卷历史表）
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| id | INTEGER PK | 自增主键 |
+| exam_id | TEXT FK | 所属考试 |
+| student_id | INTEGER FK | 学生ID |
+| question_id | INTEGER FK | 题目ID |
+| user_id | INTEGER FK | 操作用户ID |
+| operation_type | TEXT | 操作类型：`ocr_edit`/`manual_grade`/`ai_grade` |
+| old_value | TEXT | 变更前的文本内容 |
+| new_value | TEXT | 变更后的文本内容 |
+| old_score | REAL | 变更前的分数 |
+| new_score | REAL | 变更后的分数 |
+| operation_timestamp | TIMESTAMP | 操作时间，默认当前时间 |
+
+### 操作类型说明
+- **ocr_edit**：OCR识别结果编辑
+- **manual_grade**：手动评分操作
+- **ai_grade**：AI自动评分操作
 
 ## 核心约束
 1. 所有外键均开启 `ON DELETE CASCADE`，删除考试将自动清理下属数据。
 2. 通过 **相对路径** 记录图片，可灵活迁移至其他机器。
-3. `results` 表含 OCR 与阅卷信息，系统流程：
-   1. `images` 取出图片 → OCR → 写 `recognized_text`。
-   2. 调用大模型评分 → 更新 `score` 与 `grader_comment`。
+3. 用户认证与权限控制：
+   - 所有操作需要用户登录认证
+   - 基于角色的访问控制（RBAC）
+   - 会话令牌管理用户状态
+4. 操作审计与历史追踪：
+   - 所有 OCR 编辑和评分操作自动记录历史
+   - 支持操作前后对比和回溯
+   - 提供完整的审计日志
+5. 系统工作流程：
+   1. 用户登录 → 身份验证 → 获取访问权限
+   2. `images` 取出图片 → OCR → 写 `recognized_text` → 记录操作历史
+   3. 调用大模型评分 → 更新 `score` 与 `grader_comment` → 记录评分历史
+   4. 用户手动修正 → 更新结果 → 记录修正历史
+
+## sqlite_sequence表管理说明
+
+`sqlite_sequence`表是SQLite自动创建的系统表，用于跟踪自增主键(AUTOINCREMENT)的当前值。
+
+### 表内容特点
+- 每个使用AUTOINCREMENT的表都会在此表中有一条记录
+- 记录格式：(table_name, sequence_value)
+- 该表会随着数据操作不断更新，但**不会无限增长**
+
+### 增长特性
+- **记录数量固定**：只有使用AUTOINCREMENT的表数量那么多条记录
+- **不会无限增长**：每个表只有一条记录，更新现有记录而非插入新记录
+- 本系统中预期记录数：约6-8条（对应users、students、images、results等表）
+
+### 管理建议
+1. **无需手动管理**：SQLite自动维护，一般情况下无需人工干预
+2. **监控方法**：可通过`SELECT * FROM sqlite_sequence;`查看当前状态
+3. **重置方法**（谨慎操作）：
+   ```sql
+   -- 重置特定表的自增值（会影响后续插入的ID）
+   UPDATE sqlite_sequence SET seq = 0 WHERE name = 'table_name';
+   
+   -- 删除表时自动清理对应记录
+   DROP TABLE table_name;  -- 会自动删除sqlite_sequence中的记录
+   ```
+4. **备份注意**：备份数据库时sqlite_sequence表会一同备份，确保自增值的连续性
+
+## 数据库关系图
+```
+exams (1) ──┬─→ (N) questions
+            ├─→ (N) students  
+            ├─→ (N) images
+            └─→ (N) results
+                     ↑
+users (1) ──────┬──→ (N) user_sessions
+                ├──→ (N) results (created_by/updated_by)
+                └──→ (N) grading_history
+```
 
 ### 图片命名规则与类型映射
 系统根据文件名后缀自动判断图片类型：
@@ -115,32 +214,3 @@
 | `密号_c.jpg` | `card_c` | `NULL` | 纵向答题卡 |
 
 **注意**：图片后缀信息已包含在`img_path`中，无需单独存储。系统自动解析目录层级和文件名，提取学生密号、题号等信息。
-
-## 考生总分管理
-
-系统支持自动计算和管理考生总分：
-
-### 总分计算逻辑
-- 系统根据`results`表中该考生的所有已阅卷题目分数自动求和
-- 只统计`score`字段不为空的题目
-- 计算结果存储在`students.total_score`字段中
-
-### 相关API函数
-```python
-from core.db import update_student_total_score, get_student_total_score, calculate_and_update_student_total_score
-
-# 手动设置学生总分
-update_student_total_score('exam_id', student_id, 85.5)
-
-# 获取学生总分
-score = get_student_total_score('exam_id', student_id)
-
-# 自动计算并更新学生总分（推荐）
-total = calculate_and_update_student_total_score('exam_id', student_id)
-```
-
-### 使用场景
-1. **阅卷完成后**：调用`calculate_and_update_student_total_score`自动计算总分
-2. **批量更新**：使用命令行工具`python scripts/exam_db_cli.py update-scores <exam_id>`
-3. **查看成绩**：在`list_students`和`show`命令的输出中包含总分信息
-4. **成绩统计**：基于`students.total_score`进行排名、分析等操作 

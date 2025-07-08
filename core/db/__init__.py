@@ -31,7 +31,6 @@ from .exam_repo import (
     exam_exists,
 )
 from .image_repo import (
-    scan_and_insert_images,
     list_images_by_exam,
     list_images_by_student,
     get_student_question_image,
@@ -60,10 +59,35 @@ from .misc_repo import (
     clear_exam_data,
     get_database_stats,
     deduplicate_images_for_exam,
+    reset_table,
 )
 from .question_repo import (
     list_questions_by_exam,
     delete_questions_by_exam,
+)
+from .user_repo import (
+    create_user,
+    get_user_by_username,
+    get_user_by_id,
+    list_users,
+    update_user,
+    delete_user,
+    verify_password,
+    hash_password,
+)
+from .auth_repo import (
+    authenticate_user,
+    create_session,
+    get_session,
+    delete_session,
+    cleanup_expired_sessions,
+    get_user_by_session,
+)
+from .grading_history_repo import (
+    record_grading_operation,
+    get_grading_history,
+    get_user_grading_history,
+    get_question_grading_history,
 )
 
 # --- 统一导出所有公共 API ---
@@ -93,7 +117,6 @@ __all__ = [
     "get_average_total_score_for_exam",
 
     # --- 图片管理 (image_repo) ---
-    "scan_and_insert_images",
     "list_images_by_exam",
     "list_images_by_student",
     "get_student_question_image",
@@ -112,4 +135,5 @@ __all__ = [
     "clear_exam_data",
     "get_database_stats",
     "deduplicate_images_for_exam",
+    "reset_table",
 ] 

@@ -9,7 +9,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Query
 
 from core.db.exam_repo import exam_exists
-from core.db.student_repo import list_students
+from core.db.student_repo import list_students, get_student_by_id
 from ..schemas import StudentInfo, StudentsResponse
 
 router = APIRouter()
@@ -34,4 +34,18 @@ async def list_students_for_exam(
         StudentInfo(id=row["id"], secret_code=row["secret_code"], total_score=row["total_score"])
         for row in student_rows
     ]
-    return StudentsResponse(exam_id=exam_id, students=students) 
+    return StudentsResponse(exam_id=exam_id, students=students)
+
+
+@router.get("/info/{student_id}", response_model=StudentInfo, summary="获取学生信息")
+async def get_student_info(student_id: int) -> StudentInfo:
+    """获取单个学生的基本信息"""
+    student = get_student_by_id(student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail=f"学生 {student_id} 未找到")
+    
+    return StudentInfo(
+        id=student["id"],
+        secret_code=student["secret_code"],
+        total_score=student["total_score"]
+    ) 

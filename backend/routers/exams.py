@@ -8,11 +8,25 @@ from typing import List
 
 from fastapi import APIRouter, HTTPException
 
-from core.db.exam_repo import list_exam_papers, get_exam_paper
-from ..schemas import ExamInfo, ExamsResponse
-from core.schemas import ExamPaper
+from core.db.exam_repo import list_exam_papers, get_exam_paper, save_exam_paper
+from ..schemas import ExamInfo, ExamsResponse, ExamCreationRequest, MessageResponse
+from schemas import ExamPaper
 
 router = APIRouter()
+
+
+@router.post("/", response_model=MessageResponse, summary="创建或更新一份试卷")
+async def create_or_update_exam(request: ExamCreationRequest) -> MessageResponse:
+    """接收试卷数据并保存到数据库。"""
+    try:
+        save_exam_paper(
+            exam_paper=request.exam_paper, 
+            img_root_path=request.img_root_path
+        )
+        return MessageResponse(message=f"试卷 '{request.exam_paper.id}' 已成功保存。")
+    except Exception as e:
+        # 在真实应用中，这里应该有更详细的日志记录
+        raise HTTPException(status_code=500, detail=f"保存试卷失败: {str(e)}")
 
 
 @router.get("/", response_model=ExamsResponse, summary="列出所有试卷模板")
@@ -47,3 +61,16 @@ async def get_exam_detail(exam_id: str) -> ExamPaper:
     if not paper:
         raise HTTPException(status_code=404, detail=f"试卷 {exam_id} 不存在")
     return paper 
+
+@router.get("/info/{exam_id}", response_model=ExamInfo, summary="获取试卷信息")
+async def get_exam_info(exam_id: str) -> ExamInfo:
+    """根据考试 ID 返回试卷信息。"""
+    paper = get_exam_paper(exam_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail=f"试卷 {exam_id} 不存在")
+    return ExamInfo(
+        exam_id=paper.id,
+        name=paper.name,
+        description=getattr(paper, "description", None),
+        total_score=paper.total_score,
+    )

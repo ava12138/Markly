@@ -6,7 +6,7 @@ import logging
 import json
 from typing import List
 
-from core.schemas import Question
+from schemas import Question
 from .manager import DatabaseManager
 from . import DB_PATH
 
@@ -17,9 +17,8 @@ __all__ = [
     "delete_questions_by_exam",
 ]
 
-def _get_db() -> DatabaseManager:
-    """获取数据库连接实例。"""
-    return DatabaseManager(DB_PATH)
+
+# ==================== Core层其他操作相关 ====================
 
 def list_questions_by_exam(exam_id: str) -> List[Question]:
     """
@@ -62,6 +61,7 @@ def list_questions_by_exam(exam_id: str) -> List[Question]:
     finally:
         db.close()
 
+
 def delete_questions_by_exam(exam_id: str) -> bool:
     """
     删除指定考试的所有问题。
@@ -82,3 +82,10 @@ def delete_questions_by_exam(exam_id: str) -> bool:
         return False
     finally:
         db.close() 
+
+
+# ==================== 内部辅助函数 ====================
+
+def _get_db() -> DatabaseManager:
+    """获取数据库连接实例。"""
+    return DatabaseManager(DB_PATH) 

@@ -24,7 +24,7 @@ from core.db.exam_repo import (
 )
 from core.db.question_repo import list_questions_by_exam
 from core.db.image_repo import (
-    scan_and_insert_images, get_student_question_image, list_images_by_exam
+    get_student_question_image, list_images_by_exam
 )
 from core.db.student_repo import (
     list_students, count_students_per_exam, get_average_total_score_for_exam
@@ -37,8 +37,14 @@ from core.db.misc_repo import (
     clear_exam_data,
     clear_exam_results,
     deduplicate_images_for_exam,
+    reset_table,
+    scan_and_insert_images,
 )
-from core.schemas import ExamPaper, Question
+from schemas import ExamPaper, Question
+from core.db.user_repo import create_user, get_user_by_username
+from schemas import UserCreate
+from core.db.manager import DatabaseManager
+from core.db import DB_PATH
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -91,12 +97,18 @@ def cmd_scan_images(args):
         print(f"错误: 图片根目录不存在 - {root_path}")
         return
     
+    db = None
     try:
-        scan_and_insert_images(exam_id, root_path)
+        db = DatabaseManager(DB_PATH)
+        with db.conn:
+            scan_and_insert_images(db, exam_id, root_path)
         print(f"图片扫描完成: {exam_id} <- {root_path}")
     except Exception as e:
         print(f"扫描失败: {e}")
         logger.error(f"图片扫描失败: {e}", exc_info=True)
+    finally:
+        if db:
+            db.close()
 
 
 def cmd_list_papers(args):
@@ -248,6 +260,50 @@ def cmd_clear_exam(args):
             logger.error(f"清除考试数据失败: {e}", exc_info=True)
 
 
+def cmd_init_admin(args):
+    """初始化管理员账户和批量创建用户"""
+    # 检查数据库文件路径
+    db_dir = Path(DB_PATH).parent
+    if not db_dir.exists():
+        print(f"📁 创建数据库目录: {db_dir}")
+        db_dir.mkdir(parents=True, exist_ok=True)
+
+    # 初始化数据库结构
+    print("🔧 初始化数据库结构...")
+    try:
+        db_manager = DatabaseManager(DB_PATH)
+        db_manager.close()
+        print("✅ 数据库结构初始化完成")
+    except Exception as e:
+        print(f"❌ 数据库初始化失败: {e}")
+        return
+
+    # 创建用户
+    users = [
+        {"username": args.username, "password": args.password, "full_name": "管理员", "role": "admin"},
+        {"username": "lzx", "password": "1234", "full_name": "lzx", "role": "teacher"},
+        {"username": "dyx", "password": "1234", "full_name": "dyx", "role": "reviewer"},
+    ]
+    for u in users:
+        if get_user_by_username(u["username"]):
+            print(f"⚠️  用户 '{u['username']}' 已存在，跳过")
+            continue
+        user = UserCreate(username=u["username"], password=u["password"], full_name=u["full_name"], role=u["role"])
+        result = create_user(user)
+        if result:
+            print(f"✅ 创建用户: {u['username']} (角色: {u['role']})")
+        else:
+            print(f"❌ 创建用户失败: {u['username']}")
+    print("✅ 管理员和基础用户初始化完成！")
+
+
+def cmd_reset_table(args):
+    """重置指定表"""
+    table_name = args.table_name
+    reset_table(table_name)
+    print(f"表 '{table_name}' 已成功重置。")
+
+
 def main():
     parser = argparse.ArgumentParser(description="考试数据库管理工具")
     subparsers = parser.add_subparsers(dest="command", help="可用命令")
@@ -303,6 +359,15 @@ def main():
     clear_parser.add_argument("--clear-results", action="store_true", help="清除考试结果")
     clear_parser.add_argument("--clear-data", action="store_true", help="清除考试数据")
     
+    # init-admin 命令
+    init_admin_parser = subparsers.add_parser("init-admin", help="初始化管理员和基础用户")
+    init_admin_parser.add_argument("--username", default="admin", help="管理员用户名 (默认: admin)")
+    init_admin_parser.add_argument("--password", default="1234", help="管理员密码 (默认: 1234)")
+    
+    # reset-table 命令
+    reset_table_parser = subparsers.add_parser("reset-table", help="重置指定表")
+    reset_table_parser.add_argument("table_name", help="需要重置的表名")
+    
     args = parser.parse_args()
     
     if not args.command:
@@ -319,6 +384,8 @@ def main():
         "update-scores": cmd_update_scores,
         "clear": cmd_clear_exam,
         "deduplicate-images": cmd_deduplicate_images,
+        "init-admin": cmd_init_admin,
+        "reset-table": cmd_reset_table,
     }
     
     cmd_func = cmd_map.get(args.command)

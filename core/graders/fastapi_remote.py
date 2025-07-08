@@ -8,7 +8,7 @@ import logging
 from typing import List, Tuple, Optional
 
 import httpx
-from core.schemas import Question
+from schemas import Question
 from .base import BaseGrader
 
 logger = logging.getLogger(__name__)

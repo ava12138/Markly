@@ -25,6 +25,20 @@ app.add_middleware(
 app.include_router(api_router)
 
 
+@app.get("/", tags=["Utility"], summary="API主页")
+async def root():
+    """API主页，显示基本信息。"""
+    return {
+        "name": "智慧阅卷系统 Backend API",
+        "version": "1.0.0",
+        "description": "成人高考智慧阅卷系统的后端API服务",
+        "endpoints": {
+            "health": "/ping",
+            "docs": "/docs",
+            "redoc": "/redoc"
+        }
+    }
+
 @app.get("/ping", tags=["Utility"], summary="健康检查")
 async def ping():
     """健康检查端点，K8s / 负载均衡可用。"""

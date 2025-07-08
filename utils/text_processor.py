@@ -291,3 +291,84 @@ def extract_json_from_string(text: str) -> Dict[str, Any]:
     logger.error(f"所有JSON解析策略都失败了")
     logger.error(f"原始文本前300字符: {repr(text[:300])}")
     raise json.JSONDecodeError(f"尝试了多种方式都无法解析JSON", text, 0)
+
+def clean_recognition_text_for_matching(text: str, question_id: int) -> str:
+    """
+    清理OCR识别内容，用于填空题的正则匹配
+    """
+    if not text:
+        return ""
+    
+    cleaned = text.strip()
+    
+    # 移除复杂的题目前缀格式，包括：
+    # - "二、填空题 13." 
+    # - "13. 题目内容"
+    # - "l13. 题目内容"
+    # - "(13) 题目内容"
+    # - "[13] 题目内容"
+    # - "13) 题目内容"
+    # - "13] 题目内容"
+    question_patterns = [
+        # 匹配 "二、填空题 13." 这种格式
+        rf"^[一二三四五六七八九十]+、[^0-9]*{question_id}[\.、。]\s*",
+        # 匹配 "13." 这种格式
+        rf"^{question_id}[\.、。]\s*",
+        # 匹配 "l13." 这种格式（OCR可能误识别）
+        rf"^l{question_id}[\.、。]\s*", 
+        # 匹配 "(13)" 这种格式
+        rf"^\({question_id}\)\s*",
+        # 匹配 "[13]" 这种格式
+        rf"^\[{question_id}\]\s*",
+        # 匹配 "13)" 这种格式
+        rf"^{question_id}\)\s*",
+        # 匹配 "13]" 这种格式
+        rf"^{question_id}\]\s*",
+    ]
+    
+    for pattern in question_patterns:
+        cleaned = re.sub(pattern, "", cleaned, flags=re.IGNORECASE)
+    
+    # 移除LaTeX数学符号包围
+    cleaned = re.sub(r'\$+([^$]+)\$+', r'\1', cleaned)
+    cleaned = re.sub(r'\\?\(([^)]+)\\?\)', r'\1', cleaned)
+    cleaned = re.sub(r'\\?\[([^\]]+)\\?\]', r'\1', cleaned)
+    
+    # 清理空白字符
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    
+    # 移除开头和结尾的非数字、字母、负号、加号字符
+    cleaned = re.sub(r'^[^\w\-+]+|[^\w\-+]+$', '', cleaned)
+    
+    return cleaned
+
+def simple_answer_match(student_answer: str, standard_answer: str, question_id: int) -> bool:
+    """
+    填空题简单答案匹配
+    """
+    if not student_answer or not standard_answer:
+        return False
+    
+    # 清理学生答案
+    cleaned_student = clean_recognition_text_for_matching(student_answer, question_id)
+    # 标准化标准答案
+    normalized_standard = standard_answer.strip()
+    normalized_standard = re.sub(r'\$+([^$]+)\$+', r'\1', normalized_standard)
+    normalized_standard = re.sub(r'^[^\w\-+]+|[^\w]+$', '', normalized_standard)
+    print(f"cleaned_student: {cleaned_student}, normalized_standard: {normalized_standard}")
+    if not cleaned_student or not normalized_standard:
+        return False
+    
+    # 字符串比较
+    if cleaned_student.lower() == normalized_standard.lower():
+        return True
+    
+    # 数值比较
+    try:
+        student_num = float(cleaned_student.replace(' ', ''))
+        standard_num = float(normalized_standard.replace(' ', ''))
+        return abs(student_num - standard_num) < 1e-6
+    except (ValueError, TypeError):
+        pass
+    
+    return False

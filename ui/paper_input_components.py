@@ -23,26 +23,25 @@ class PaperInputUIComponents(BaseUIComponents):
     # ------------------------------------------------------------------
     # 侧边栏
     # ------------------------------------------------------------------
-    def create_paper_input_sidebar(self) -> Tuple[str, bool, bool]:
+    @staticmethod
+    def create_paper_input_sidebar() -> Tuple[str, bool, bool]:
         """录入侧边栏：OCR 模式 + 图片上传 + 两个识别按钮"""
-        logo_path = self.project_root / "data" / "a4-3xbblue.png"
-        if logo_path.exists():
-            st.sidebar.image(str(logo_path), use_container_width=self.ui_config.logo_use_container_width)
 
         st.sidebar.title("操作面板")
 
         # OCR 模式选择
-        ocr_mode = self._create_paper_input_ocr_config_section()
+        ocr_mode = PaperInputUIComponents._create_paper_input_ocr_config_section()
 
         # 图片上传与识别按钮
-        req_paper_ocr, req_answer_ocr = self._create_image_selection_section()
+        req_paper_ocr, req_answer_ocr = PaperInputUIComponents._create_image_selection_section()
 
         return ocr_mode, req_paper_ocr, req_answer_ocr
 
     # ------------------------------------------------------------------
     # 私有侧边栏片段
     # ------------------------------------------------------------------
-    def _create_paper_input_ocr_config_section(self) -> str:
+    @staticmethod
+    def _create_paper_input_ocr_config_section() -> str:
         st.sidebar.subheader("1. 配置识别模型")
         current_ocr_mode = st.session_state.get("current_ocr_mode")
         ocr_mode = st.sidebar.selectbox(
@@ -53,7 +52,8 @@ class PaperInputUIComponents(BaseUIComponents):
         SessionManager.update_ocr_mode(ocr_mode)
         return ocr_mode
 
-    def _create_image_selection_section(self) -> Tuple[bool, bool]:
+    @staticmethod
+    def _create_image_selection_section() -> Tuple[bool, bool]:
         st.sidebar.subheader("2. 上传试卷图片")
 
         uploaded_paper = st.sidebar.file_uploader(
@@ -108,7 +108,8 @@ class PaperInputUIComponents(BaseUIComponents):
     # ------------------------------------------------------------------
     # 主区域
     # ------------------------------------------------------------------
-    def display_exam_ocr_results(self):
+    @staticmethod
+    def display_exam_ocr_results():
         if st.session_state.paper_image or st.session_state.answer_image:
             st.subheader("OCR识别结果")
             col1, col2 = st.columns(2)
@@ -122,7 +123,7 @@ class PaperInputUIComponents(BaseUIComponents):
                     st.text_area(
                         "识别出的题目内容",
                         value=st.session_state.ocr_text_paper,
-                        height=self.ui_config.ocr_display_height,
+                        height=st.session_state.ui_config.ocr_display_height,
                     )
             with col2:
                 if st.session_state.answer_image:
@@ -134,10 +135,11 @@ class PaperInputUIComponents(BaseUIComponents):
                     st.text_area(
                         "识别出的答案/解析",
                         value=st.session_state.ocr_text_answer,
-                        height=self.ui_config.ocr_display_height,
+                        height=st.session_state.ui_config.ocr_display_height,
                     )
 
-    def display_question_editor(self):
+    @staticmethod
+    def display_question_editor():
         """题目编辑器：根据 OCR 结果手动修正或补充题目信息"""
         expander_expanded = len(st.session_state.questions) > 0
         with st.expander("题目编辑器", expanded=expander_expanded):
@@ -147,8 +149,8 @@ class PaperInputUIComponents(BaseUIComponents):
                 with st.container():
                     st.markdown("---")
                     title_col, delete_col = st.columns([
-                        self.ui_config.title_delete_ratio,
-                        self.ui_config.delete_button_ratio,
+                        st.session_state.ui_config.title_delete_ratio,
+                        st.session_state.ui_config.delete_button_ratio,
                     ])
                     with title_col:
                         st.markdown(f"**题目 {i+1} (题号: {q['id']})**")
@@ -159,20 +161,20 @@ class PaperInputUIComponents(BaseUIComponents):
 
                     # ---------------- 题目内容与答案 ---------------- #
                     content_col, settings_col = st.columns([
-                        self.ui_config.question_editor_main_ratio,
-                        self.ui_config.question_editor_settings_ratio,
+                        st.session_state.ui_config.question_editor_main_ratio,
+                        st.session_state.ui_config.question_editor_settings_ratio,
                     ])
                     with content_col:
                         c_c1, c_c2 = st.columns([
-                            self.ui_config.question_editor_content_ratio,
-                            self.ui_config.question_editor_button_ratio,
+                            st.session_state.ui_config.question_editor_content_ratio,
+                            st.session_state.ui_config.question_editor_button_ratio,
                         ])
                         with c_c1:
                             q["content"] = st.text_area(
                                 "题目内容",
                                 value=q["content"],
                                 key=f"content_{i}",
-                                height=self.ui_config.question_content_height,
+                                height=st.session_state.ui_config.question_content_height,
                             )
                         with c_c2:
                             st.write(" ")
@@ -182,8 +184,8 @@ class PaperInputUIComponents(BaseUIComponents):
                                 st.rerun()
 
                         a_c1, a_c2 = st.columns([
-                            self.ui_config.question_editor_content_ratio,
-                            self.ui_config.question_editor_button_ratio,
+                            st.session_state.ui_config.question_editor_content_ratio,
+                            st.session_state.ui_config.question_editor_button_ratio,
                         ])
                         with a_c1:
                             q["standard_answer"] = st.text_input(
@@ -198,7 +200,7 @@ class PaperInputUIComponents(BaseUIComponents):
                             "评分解析（主观题）",
                             value=q["explanation"],
                             key=f"explanation_{i}",
-                            height=self.ui_config.explanation_height,
+                            height=st.session_state.ui_config.explanation_height,
                         )
 
                     with settings_col:
@@ -234,7 +236,7 @@ class PaperInputUIComponents(BaseUIComponents):
 
                     with st.expander("设置答题卡坐标"):
                         st.info("此坐标用于在学生答题卡上定位并裁剪本题的作答区域，是准确阅卷的关键。")
-                        coord_cols = st.columns(self.ui_config.coordinate_columns)
+                        coord_cols = st.columns(st.session_state.ui_config.coordinate_columns)
                         q["crop_coordinates"]["x"] = coord_cols[0].number_input("X", value=q["crop_coordinates"]["x"], key=f"x_{i}")
                         q["crop_coordinates"]["y"] = coord_cols[1].number_input("Y", value=q["crop_coordinates"]["y"], key=f"y_{i}")
                         q["crop_coordinates"]["width"] = coord_cols[2].number_input("宽度", value=q["crop_coordinates"]["width"], key=f"w_{i}")
@@ -260,25 +262,10 @@ class PaperInputUIComponents(BaseUIComponents):
                 st.session_state.new_question_id = new_question_id
             with col2:
                 st.write(" ")
-                if st.button("添加题目", use_container_width=True):
-                    existing_ids = [q["id"] for q in st.session_state.questions]
-                    if new_question_id in existing_ids:
-                        st.error(f"题号 {new_question_id} 已存在，请选择其他题号！")
-                    else:
-                        st.session_state.questions.append(
-                            {
-                                "id": new_question_id,
-                                "content": "",
-                                "standard_answer": "",
-                                "score": 5.0,
-                                "explanation": "",
-                                "question_type": "fill_blank",
-                                "num_blanks": 1,
-                                "crop_coordinates": {"x": 100, "y": 150, "width": 200, "height": 80},
-                            }
-                        )
-                        st.session_state.new_question_id = new_question_id + 1
-                        st.rerun()
+                if st.button("➕ 添加新题目", help="在列表末尾添加一个新题目", use_container_width=True):
+                    SessionManager.add_new_question(new_question_id)
+                    st.session_state.new_question_id += 1 # 自动递增
+                    st.rerun()
 
             if st.session_state.questions:
                 existing_ids = sorted(q["id"] for q in st.session_state.questions)
@@ -287,7 +274,8 @@ class PaperInputUIComponents(BaseUIComponents):
     # ------------------------------------------------------------------
     # 保存试卷表单
     # ------------------------------------------------------------------
-    def display_save_form(self):
+    @staticmethod
+    def display_save_form():
         with st.form("save_paper_form"):
             st.subheader("保存试卷模板")
             st.info("点击下方按钮，将把当前编辑的所有题目保存为一套完整的试卷模板。")

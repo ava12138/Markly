@@ -34,9 +34,9 @@ async def grade_questions(req: GradeRequest):
     resp_items: List[GradeItem] = []
     for gr in grade_results:
         try:
-            upsert_grade_result(gr)
+            upsert_grade_result(gr, user_id=req.user_id)
         except Exception as exc:
-            router.logger.error("写入阅卷结果失败: %s", exc, exc_info=True)
+            raise HTTPException(status_code=500, detail=f"写入阅卷结果失败: {exc}")
         resp_items.append(GradeItem(question_id=gr.question_id, score=gr.score, grader_comment=gr.grader_comment))
 
     return GradeResponse(results=resp_items) 

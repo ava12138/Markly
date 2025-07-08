@@ -21,9 +21,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-def _get_db() -> DatabaseManager:
-    return DatabaseManager(DB_PATH)
 
+# ==================== Backend API 客户端相关 ====================
 
 def list_students(exam_id: str, limit: Optional[int] = None) -> List[Dict]:
     """
@@ -72,34 +71,6 @@ def get_student_by_id(student_id: int) -> Optional[Dict]:
     return {"id": row[0], "exam_id": row[1], "secret_code": row[2], "total_score": row[3]}
 
 
-def count_students_per_exam(exam_id: str) -> int:
-    """统计指定考试的学生人数"""
-    db = _get_db()
-    cursor = db.conn.execute("SELECT COUNT(id) FROM students WHERE exam_id = ?", (exam_id,))
-    count = cursor.fetchone()[0]
-    db.close()
-    return count
-
-
-def get_student_total_score(exam_id: str, student_id: int) -> float:
-    """获取学生总分。
-    
-    Args:
-        exam_id: 考试ID
-        student_id: 学生ID
-        
-    Returns:
-        学生总分，如果找不到返回0.0
-    """
-    db = _get_db()
-    result = db.conn.execute(
-        "SELECT total_score FROM students WHERE exam_id = ? AND id = ?",
-        (exam_id, student_id),
-    ).fetchone()
-    db.close()
-    return result[0] if result and result[0] is not None else 0.0
-
-
 def get_student_by_secret_code(exam_id: str, secret_code: str) -> Optional[Dict]:
     """
     通过密号获取单个学生的信息。
@@ -122,22 +93,42 @@ def get_student_by_secret_code(exam_id: str, secret_code: str) -> Optional[Dict]
     return {"id": row[0], "secret_code": row[1], "total_score": row[2]}
 
 
-def update_student_total_score(exam_id: str, student_id: int, total_score: float) -> None:
-    """更新学生总分。
-    
+def count_students_per_exam(exam_id: str) -> int:
+    """统计指定考试的学生人数"""
+    db = _get_db()
+    cursor = db.conn.execute("SELECT COUNT(id) FROM students WHERE exam_id = ?", (exam_id,))
+    count = cursor.fetchone()[0]
+    db.close()
+    return count
+
+
+def get_average_total_score_for_exam(exam_id: str) -> float:
+    """
+    计算并返回指定考试的总平均分。
+
     Args:
-        exam_id: 考试ID
-        student_id: 学生ID
-        total_score: 总分
+        exam_id (str): 考试ID。
+
+    Returns:
+        float: 该考试的总平均分。如果没有学生或得分，则返回0.0。
     """
     db = _get_db()
-    with db.conn:
-        db.conn.execute(
-            "UPDATE students SET total_score = ? WHERE exam_id = ? AND id = ?",
-            (total_score, exam_id, student_id),
+    try:
+        cursor = db.conn.cursor()
+        cursor.execute(
+            "SELECT AVG(total_score) FROM students WHERE exam_id = ?",
+            (exam_id,)
         )
-    db.close()
+        result = cursor.fetchone()
+        return result[0] if result and result[0] is not None else 0.0
+    except Exception as e:
+        logger.error(f"为考试 '{exam_id}' 计算总平均分时出错: {e}", exc_info=True)
+        return 0.0
+    finally:
+        db.close() 
 
+
+# ==================== Core层其他操作相关 ====================
 
 def create_student_if_not_exists(db: DatabaseManager, exam_id: str, secret_code: str) -> int:
     """
@@ -169,27 +160,43 @@ def create_student_if_not_exists(db: DatabaseManager, exam_id: str, secret_code:
         raise
 
 
-def get_average_total_score_for_exam(exam_id: str) -> float:
-    """
-    计算并返回指定考试的总平均分。
-
+def update_student_total_score(exam_id: str, student_id: int, total_score: float) -> None:
+    """更新学生总分。
+    
     Args:
-        exam_id (str): 考试ID。
-
-    Returns:
-        float: 该考试的总平均分。如果没有学生或得分，则返回0.0。
+        exam_id: 考试ID
+        student_id: 学生ID
+        total_score: 总分
     """
     db = _get_db()
-    try:
-        cursor = db.conn.cursor()
-        cursor.execute(
-            "SELECT AVG(total_score) FROM students WHERE exam_id = ?",
-            (exam_id,)
+    with db.conn:
+        db.conn.execute(
+            "UPDATE students SET total_score = ? WHERE exam_id = ? AND id = ?",
+            (total_score, exam_id, student_id),
         )
-        result = cursor.fetchone()
-        return result[0] if result and result[0] is not None else 0.0
-    except Exception as e:
-        logger.error(f"为考试 '{exam_id}' 计算总平均分时出错: {e}", exc_info=True)
-        return 0.0
-    finally:
-        db.close() 
+    db.close()
+
+
+def get_student_total_score(exam_id: str, student_id: int) -> float:
+    """获取学生总分。
+    
+    Args:
+        exam_id: 考试ID
+        student_id: 学生ID
+        
+    Returns:
+        学生总分，如果找不到返回0.0
+    """
+    db = _get_db()
+    result = db.conn.execute(
+        "SELECT total_score FROM students WHERE exam_id = ? AND id = ?",
+        (exam_id, student_id),
+    ).fetchone()
+    db.close()
+    return result[0] if result and result[0] is not None else 0.0
+
+
+# ==================== 内部辅助函数 ====================
+
+def _get_db() -> DatabaseManager:
+    return DatabaseManager(DB_PATH) 

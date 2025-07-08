@@ -10,7 +10,7 @@ from core.db.result_repo import (
     get_grade_result,
     upsert_ocr_result,
 )
-from core.schemas import OcrResult
+from schemas import OcrResult
 
 router = APIRouter()
 
@@ -38,15 +38,33 @@ async def patch_ocr_text(
     exam_id: str,
     student_id: int,
     question_id: int,
-    recognized_text: str = Body(..., embed=True, description="修订后的文本"),
+    data: dict = Body(..., description="包含修订文本和用户ID的数据"),
 ):
+    """
+    修订OCR文本并记录操作历史
+    
+    Args:
+        exam_id: 考试ID
+        student_id: 学生ID
+        question_id: 题目ID
+        data: 包含recognized_text和可选user_id的字典
+    """
     try:
-        upsert_ocr_result(OcrResult(
-            exam_id=exam_id,
-            student_id=student_id,
-            question_id=question_id,
-            recognized_text=recognized_text,
-        ))
+        recognized_text = data.get("recognized_text")
+        user_id = data.get("user_id")
+        
+        if not recognized_text:
+            raise HTTPException(status_code=400, detail="缺少recognized_text参数")
+        
+        upsert_ocr_result(
+            OcrResult(
+                exam_id=exam_id,
+                student_id=student_id,
+                question_id=question_id,
+                recognized_text=recognized_text,
+            ),
+            user_id=user_id
+        )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"写入失败: {exc}")
     return {"ok": True} 

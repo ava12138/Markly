@@ -1,5 +1,4 @@
 # 智慧阅卷系统 (Intelligent Grading System)
-flash_attn==2.8.0.post2
 本项目是一个基于人工智能的智慧阅卷系统，专为成人高考等标准化考试设计。系统通过现代化的Streamlit Web界面，结合先进的OCR识别技术和大语言模型评分，实现考试答卷的自动化处理和智能批改。
 
 ## 🎯 系统概述
@@ -19,8 +18,8 @@ flash_attn==2.8.0.post2
 - **准确率提升**：显著改善对数学公式和复杂答案的识别效果
 
 ### 🔧 灵活的模块化架构
-- **可插拔OCR模块**：支持本地模型（Qwen2-VL）、云端API和vLLM服务三种模式
-- **多样化评分器**：支持API调用、本地推理、curl命令、vLLM服务等多种评分方式
+- **可插拔OCR模块**：支持本地模型（Qwen2-VL）、云端API和FASTAPI-REMOTE服务三种模式
+- **多样化评分器**：支持API调用、本地推理、curl命令等多种评分方式
 - **前后端分离架构**：支持vLLM服务器端部署，避免GPU重复加载
 - **扩展性设计**：便于接入新的模型和评分方法
 
@@ -38,6 +37,13 @@ flash_attn==2.8.0.post2
 - **可视化界面**：清晰展示识别结果和评分过程
 - **手动编辑**：支持对OCR结果进行人工修正
 - **评分审核**：提供最终评分的人工干预能力
+
+### 🔐 用户认证与权限管理
+- **多用户系统**：支持多人协同阅卷工作
+- **角色权限控制**：管理员、教师、评阅员三级权限体系
+- **操作审计追踪**：完整记录所有用户操作历史
+- **会话管理**：安全的登录状态管理和自动过期机制
+- **用户管理界面**：管理员可进行用户增删改查操作
 
 ## 📂 项目架构
 
@@ -66,7 +72,7 @@ xm/
 │   │   └── base.py           # 评分器基类
 │   │
 │   ├── 💭 prompts.py         # 智能提示词管理
-│   ├── 📊 schemas.py         # 数据模型定义
+│   ├── �� schemas.py         # 数据模型定义
 │   ├── 🖼️ image_processor.py # 图像处理工具
 │   ├── 🗄️ db/              # 数据库层（SQLite封装）
 │   │   ├── manager.py      # SQLite引擎 & 事务
@@ -75,7 +81,11 @@ xm/
 │   │   ├── student_repo.py # 学生信息 CRUD
 │   │   ├── image_repo.py   # 图片路径 CRUD
 │   │   ├── result_repo.py  # OCR/阅卷结果 UPSERT
+│   │   ├── user_repo.py    # 用户信息 CRUD
+│   │   ├── auth_repo.py    # 认证会话管理
+│   │   ├── grading_history_repo.py # 操作历史记录
 │   │   └── misc_repo.py    # 初始化/报表
+│   │
 │   └── 📐 layout.py          # 布局分析工具
 │
 ├── 🔌 backend/             # FastAPI 后端（REST 服务层）
@@ -88,10 +98,14 @@ xm/
 │       ├── results.py     # /results  查询+修订
 │       ├── exams.py       # /exams    试卷信息
 │       ├── students.py    # /students 学生列表
-│       └── images.py      # /images   图片索引
+│       ├── images.py      # /images   图片索引
+│       ├── auth.py        # /auth     用户认证
+│       └── users.py       # /users    用户管理
 │
 ├── 🛠️ utils/                 # 通用工具模块
 │   ├── text_processing.py   # 文本后处理（LaTeX格式化）
+│   ├── auth_manager.py       # 前端认证管理器
+│   ├── backend_client.py     # 后端API客户端
 │   └── __init__.py           # 工具函数导入
 │
 ├── 📁 data/                  # 试卷模板存储
@@ -106,7 +120,10 @@ xm/
 │   └── *_grading_*.json     # 批改结果文件
 │
 ├── 🔧 pages/                 # Streamlit多页面
-    └── 1_试卷录入.py         # 试卷录入界面
+│   ├── 0_用户登录.py         # 用户登录界面（系统入口）
+│   ├── 1_智慧阅卷.py         # 智慧阅卷界面（核心功能）
+│   ├── 2_试卷录入.py         # 试卷录入界面（教师权限）
+│   └── 3_用户管理.py         # 用户管理界面（管理员权限）
 
 ```
 
@@ -124,7 +141,23 @@ xm/
 pip install -r requirements.txt
 ```
 
-### 2. 配置设置
+### 2. 初始化系统
+
+**初始化管理员账户：**
+```bash
+# 使用默认账户（用户名：admin，密码：admin123）
+python scripts/init_admin.py
+
+# 或自定义管理员信息
+python scripts/init_admin.py --username myadmin --password mypassword --email admin@mydomain.com
+```
+
+此脚本会：
+- 🗄️ 创建数据库表结构
+- 👤 创建管理员账户
+- 🎭 创建示例用户（teacher1, reviewer1）
+
+### 3. 配置设置
 
 **创建环境配置文件：**
 在项目根目录创建 `.env` 文件：
@@ -164,7 +197,7 @@ UI_DELETE_BUTTON_RATIO=0.1               # 删除按钮区比例
 UI_COORDINATE_COLUMNS=4            # 坐标输入列数
 ```
 
-### 3. 数据准备
+### 4. 数据准备
 
 **试卷模板：**
 - 将试卷JSON配置文件放入 `data/` 目录
@@ -175,7 +208,7 @@ UI_COORDINATE_COLUMNS=4            # 坐标输入列数
 - 支持 `.jpg`、`.jpeg`、`.png` 格式
 - 图片命名建议：`an1.jpg`、`an2.jpg` 等
 
-### 4. 启动系统
+### 5. 启动系统
 
 **智能启动（推荐）：**
 ```bash
@@ -219,19 +252,24 @@ python -m core.ocr.providers.local_service.service --model ${OCR_MODEL_NAME}
 
 > 使用 `ocr_mode=vllm` 或 `api` 时无需本地服务，但需在 `.env` 中提供远端地址。
 
-### 5. 使用流程
+### 6. 使用流程
 
-1. **选择试卷模板**：在侧边栏选择要批改的试卷
-2. **配置识别模式**：选择OCR识别方式（本地/API/vLLM）
+1. **用户登录**：使用管理员账户或其他用户账户登录系统
+   - **管理员**：admin / admin123（默认）
+   - **教师示例**：teacher1 / teacher123
+   - **评阅员示例**：reviewer1 / reviewer123
+2. **选择试卷模板**：在侧边栏选择要批改的试卷
+3. **配置识别模式**：选择OCR识别方式（本地/API/vLLM）
    - **本地模式**：使用本地GPU运行Qwen2-VL模型
    - **API模式**：调用阿里云等云端服务
    - **vLLM模式**：使用服务器端部署的NanoOCR（推荐）
-3. **选择评分模式**：选择LLM评分方式（API/本地/vLLM）
+4. **选择评分模式**：选择LLM评分方式（API/本地/vLLM）
    - **vLLM模式**：使用服务器端部署的大语言模型（推荐）
-4. **开始识别**：点击"开始识别"按钮自动处理所有答卷图片
-5. **审核结果**：在主界面查看和编辑识别结果
-6. **批量评分**：点击"开始批量阅卷"获得最终评分
-7. **查看报告**：在 `results/` 目录查看详细评分报告
+5. **开始识别**：点击"开始识别"按钮自动处理所有答卷图片
+6. **审核结果**：在主界面查看和编辑识别结果
+7. **批量评分**：点击"开始批量阅卷"获得最终评分
+8. **查看报告**：在 `results/` 目录查看详细评分报告
+9. **用户管理**：管理员可在用户管理页面进行用户和权限管理
 
 ## 🛠️ 技术栈
 
@@ -434,6 +472,25 @@ ps aux | grep python
 - **core/db/image_repo.py**：答题图片记录写入
 - **core/db/result_repo.py**：OCR/阅卷结果 UPSERT
 - **core/db/misc_repo.py**：统计报表与初始化
+
+### 用户认证系统
+- **core/db/user_repo.py**：用户CRUD操作，密码安全管理
+- **core/db/auth_repo.py**：会话令牌管理，认证状态验证
+- **core/db/grading_history_repo.py**：操作历史记录，审计追踪
+- **utils/auth_manager.py**：前端认证状态管理
+- **backend/routers/auth.py**：用户认证API端点
+- **backend/routers/users.py**：用户管理API端点
+
+### 权限控制体系
+- **admin（管理员）**：全部功能访问权限，包括用户管理
+- **teacher（教师）**：智慧阅卷 + 试卷录入权限
+- **reviewer（评阅员）**：仅智慧阅卷权限
+
+### 操作审计功能
+- 所有OCR编辑和评分操作自动记录
+- 支持操作前后内容对比
+- 提供完整的用户操作历史查询
+- 按用户、考试、题目等维度统计分析
 
 ### 数据库文件
 默认路径：`

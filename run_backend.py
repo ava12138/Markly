@@ -8,7 +8,7 @@ if str(ROOT_DIR) not in sys.path:
 
 import uvicorn
 import os
-from utils.gpu import get_free_gpu
+from utils.gpu_manager import get_free_gpu
 
 from core.ocr.providers.local_service.service import OCRService
 
@@ -17,10 +17,12 @@ from core.ocr.providers.local_service.service import OCRService
 """
 
 # 预热 OCR Worker 并动态选择 GPU
-
 gpu_id = get_free_gpu()
 if gpu_id is not None:
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+    print(f"✅ 将使用 GPU {gpu_id}。")
+    os.environ['CUDA_VISIBLE_DEVICES'] = str(gpu_id)
+else:
+    print("ℹ️  将由系统自动分配GPU。")
 
 # 实例化一次以启动后台进程
 _ = OCRService()

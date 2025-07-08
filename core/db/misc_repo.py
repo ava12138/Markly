@@ -12,12 +12,13 @@ __all__ = [
     "deduplicate_images_for_exam",
     "clear_exam_results",
     "clear_exam_data",
+    "reset_table",
 ]
 
 logger = logging.getLogger(__name__)
 
-def _get_db() -> DatabaseManager:
-    return DatabaseManager(DB_PATH)
+
+# ==================== Scripts 脚本相关 ====================
 
 def initialize_database():
     """
@@ -28,6 +29,7 @@ def initialize_database():
     db = _get_db()
     db.close()
     logger.info(f"数据库已成功初始化于: {DB_PATH}")
+
 
 def get_database_stats() -> Dict[str, int]:
     """
@@ -60,6 +62,7 @@ def get_database_stats() -> Dict[str, int]:
         return {f"total_{t}": 0 for t in tables_to_count}
     finally:
         db.close()
+
 
 def deduplicate_images_for_exam(exam_id: str) -> int:
     """
@@ -99,6 +102,7 @@ def deduplicate_images_for_exam(exam_id: str) -> int:
     finally:
         db.close() 
 
+
 def clear_exam_results(exam_id: str):
     """
     根据考试ID，仅清除该考试的所有识别和评分结果。
@@ -128,6 +132,7 @@ def clear_exam_results(exam_id: str):
         raise
     finally:
         db.close()
+
 
 def clear_exam_data(exam_id: str):
     """
@@ -162,3 +167,33 @@ def clear_exam_data(exam_id: str):
         raise
     finally:
         db.close()
+
+def reset_table(table_name: str):
+    """
+    警告：危险操作！
+    清空指定表的所有数据，并重置其自增ID计数器。
+    """
+    db = _get_db()
+    cursor = db.conn.cursor()
+    
+    # 检查表名，防止SQL注入
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table_name,))
+    if cursor.fetchone() is None:
+        raise ValueError(f"表 '{table_name}' 不存在。")
+
+    logger.warning(f"正在清空表 '{table_name}' 的所有数据...")
+    cursor.execute(f"DELETE FROM {table_name}")
+    
+    # 重置 sqlite_sequence 表中对应表的计数器
+    logger.warning(f"正在重置表 '{table_name}' 的自增ID计数器...")
+    cursor.execute("DELETE FROM sqlite_sequence WHERE name=?", (table_name,))
+    
+    db.conn.commit()
+    db.close()
+    logger.info(f"表 '{table_name}' 已成功重置。")
+
+
+# ==================== 内部辅助函数 ====================
+
+def _get_db() -> DatabaseManager:
+    return DatabaseManager(DB_PATH)
