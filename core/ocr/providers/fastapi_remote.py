@@ -6,27 +6,17 @@ from __future__ import annotations
 
 from typing import Optional
 import os
-import base64
-import io
 import logging
 
 import httpx
 from PIL import Image
 
 from ..base import BaseOCRRecognizer
+from utils.image_utils import image_to_base64
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT = 60  # 秒
-
-
-def _image_to_base64(image: Image.Image, fmt: str = "PNG") -> str:
-    """将 PIL Image 转为 base64 (不带 data: 前缀)。"""
-    if fmt.upper() == "JPEG" and image.mode in {"RGBA", "P"}:
-        image = image.convert("RGB")
-    buffer = io.BytesIO()
-    image.save(buffer, format=fmt)
-    return base64.b64encode(buffer.getvalue()).decode()
 
 
 class FastAPIRemoteRecognizer(BaseOCRRecognizer):
@@ -57,7 +47,7 @@ class FastAPIRemoteRecognizer(BaseOCRRecognizer):
         """发送 POST multipart/form-data 到 /ocr。"""
         # FastAPI 后端期望字段：file, exam_id, student_id, question_id, mode, question_type
         # 这里只聚焦纯识别功能，不要求写库，所以 exam_id 等给默认占位值。
-        img_b64 = _image_to_base64(image)
+        img_b64 = image_to_base64(image)
         data = {
             "exam_id": "tmp",
             "student_id": 0,

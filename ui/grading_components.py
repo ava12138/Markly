@@ -7,14 +7,12 @@ from __future__ import annotations
 
 import logging
 from typing import Dict, Optional, Tuple, List
+from pathlib import Path
 
 import streamlit as st
 
 from schemas import ExamPaper, Question
-from core.ocr import RECOGNIZER_MAP
-from core.graders import GRADER_MAP
 from utils.session_manager import SessionManager
-from utils.image_manager import ImageManager
 from utils.text_processor import latex_formatter
 from utils.api_client import api_client
 
@@ -88,15 +86,20 @@ class GradingUIComponents(BaseUIComponents):
         current_ocr_mode = st.session_state.get("current_ocr_mode")
         current_grader_mode = st.session_state.get("current_grader_mode")
 
+        # 从 SessionManager 获取可用模式
+        available_modes = SessionManager.get_available_modes()
+        ocr_modes = available_modes.get("ocr_modes", [])
+        grader_modes = available_modes.get("grader_modes", [])
+
         ocr_mode = st.sidebar.selectbox(
             "选择OCR识别方式",
-            list(RECOGNIZER_MAP.keys()),
-            index=list(RECOGNIZER_MAP.keys()).index(current_ocr_mode) if current_ocr_mode in RECOGNIZER_MAP else 0,
+            ocr_modes,
+            index=ocr_modes.index(current_ocr_mode) if current_ocr_mode in ocr_modes else 0,
         )
         grader_mode = st.sidebar.selectbox(
             "选择LLM阅卷方式",
-            list(GRADER_MAP.keys()),
-            index=list(GRADER_MAP.keys()).index(current_grader_mode) if current_grader_mode in GRADER_MAP else 0,
+            grader_modes,
+            index=grader_modes.index(current_grader_mode) if current_grader_mode in grader_modes else 0,
         )
 
         SessionManager.update_ocr_mode(ocr_mode)
@@ -229,31 +232,27 @@ class GradingUIComponents(BaseUIComponents):
 
     @staticmethod
     def display_sidebar_student_selector():
-        """学生密号选择器（支持前缀过滤）"""
+        """学生密号选择器（支持前缀过滤），修复了双重更新和列表过长的问题。"""
         if not st.session_state.get("selected_exam_id"):
             return
 
         exam_id = st.session_state.selected_exam_id
 
-        # 当试卷切换时，重新获取学生列表
-        if (
-            "current_exam_id_for_students" not in st.session_state
-            or st.session_state.current_exam_id_for_students != exam_id
-        ):
-            with st.spinner("正在加载学生列表..."):
-                students = api_client.list_students(exam_id=exam_id)
+        # 当试卷切换时，重新获取学生列表并清空状态
+        if (st.session_state.current_exam_id_for_students != exam_id or "current_exam_id_for_students" not in st.session_state):
+            
+            students = api_client.list_students(exam_id=exam_id)
             st.session_state.students_map = {s['id']: s for s in students}
             st.session_state.secret_code_map = {s['secret_code']: s['id'] for s in students}
             st.session_state.current_exam_id_for_students = exam_id
-            st.session_state.pop("selected_student", None)  # 清除旧的选择
-            SessionManager.clear_grading_states() # 清理可能残留的旧学生状态
+            st.session_state.pop("selected_student", None)
+            SessionManager.clear_grading_states() 
+            logger.info(f"试卷切换至 {exam_id}, 已重置学生选择。")
 
-        # 如果没有学生，显示提示
         if not st.session_state.get("secret_code_map"):
             st.sidebar.warning("当前试卷下没有找到学生记录。")
             return
 
-        # 搜索框
         search_input = st.sidebar.text_input(
             "输入学生密号（前缀搜索）",
             value=st.session_state.get("student_search_input", ""),
@@ -261,52 +260,47 @@ class GradingUIComponents(BaseUIComponents):
             help="可输入密号前几位进行快速过滤，最多显示30条匹配结果。",
         )
 
-        # 过滤和建议
-        all_codes = sorted(list(st.session_state.secret_code_map.keys()))
+        all_codes = (list(st.session_state.secret_code_map.keys()))
         if search_input:
             suggestions = [c for c in all_codes if c.startswith(search_input)][:30]
         else:
-            suggestions = all_codes[:30] # 默认显示前20个
+            suggestions = all_codes[:30]
 
-        # 下拉选择器
         selected_secret_code: Optional[str] = None
         if suggestions:
-            # 确定默认选项
-            selected_student = st.session_state.get("selected_student")
-            current_code = selected_student.get("secret_code") if selected_student else None
-            default_index = suggestions.index(current_code) if current_code and current_code in suggestions else 0
+            select_student = st.session_state.get("selected_student")
+            current_code = select_student.get("secret_code") if select_student else None
+            default_index = suggestions.index(current_code) if current_code in suggestions else 0
 
             selected_secret_code = st.sidebar.selectbox(
-                f"匹配密号（{len(suggestions)} 条）" if search_input else "学生密号列表",
+                f"匹配学生 ({len(suggestions)} 条)" if search_input else "选择学生",
                 options=suggestions,
                 index=default_index,
-                key="student_selector",
+                key="student_selector"
             )
         else:
             st.sidebar.info("未找到匹配密号。")
 
-        # 处理选择结果
         if selected_secret_code:
             selected_id = st.session_state.secret_code_map[selected_secret_code]
-            current_selected = st.session_state.get("selected_student")
-            # 当选择发生变化时
-            if not current_selected or current_selected['id'] != selected_id:
+            current_student = st.session_state.get("selected_student")
+            
+            if not current_student or current_student["id"] != selected_id:
                 st.session_state.selected_student = st.session_state.students_map[selected_id]
-                # 补充 exam_id 字段，便于后续逻辑判断是否属于当前试卷
-                st.session_state.selected_student["exam_id"] = exam_id
-                logger.info(
-                    f"切换到学生: ID={selected_id}, SecretCode={selected_secret_code}"
-                )
+                
+                logger.info(f"切换到学生: ID={selected_id}, SecretCode={selected_secret_code}")
+                
                 SessionManager.load_student_results_to_state(exam_id, selected_id)
+                
                 st.rerun()
 
     @staticmethod
     def display_grading_button(exam_paper: ExamPaper) -> bool:
-        """阅卷按钮，仅当存在已识别文本时才显示"""
+        """阅卷按钮，对当前学生的所有题目进行评分"""
         return st.button(
-            "一键阅卷",
-            key=f"batch_grade_{exam_paper.id}",
-            help=f"对试卷 {exam_paper.name} 进行批量阅卷",
+            "为当前学生评分",
+            key=f"single_student_grade_{exam_paper.id}",
+            help=f"对当前学生的所有已识别题目进行评分",
             use_container_width=True,
         )
 
@@ -315,21 +309,37 @@ class GradingUIComponents(BaseUIComponents):
     # ------------------------------------------------------------------
     @staticmethod
     def _display_question_images(question: Question, student: Dict):
-        st.markdown("**作答图片**")
+        """显示指定题目的所有图片。"""
+        from pathlib import Path
+        st.write("答题卡图片：")
+        
+        # 从会话中获取当前题目的图片路径（使用包含学生ID的唯一键）
+        image_path_str = st.session_state.get(f"current_image_path_{student['id']}_{question.id}", None)
 
-        assigned_images = ImageManager.assign_images_to_question(
-            exam_id=st.session_state.selected_paper_id,
-            question_id=question.id,
-            student_id=student["id"],
-        )
-
-        if assigned_images:
-            if question.question_type in ["subjective", "calculation"]:
-                st.image(assigned_images[0], width=st.session_state.ui_config.subjective_image_max_width)
-            else:
-                st.image(assigned_images, width=st.session_state.ui_config.fill_blank_image_width)
+        # 如果没有，则调用API获取
+        if not image_path_str:
+            try:
+                image_path_str = api_client.assign_image(
+                    exam_id=st.session_state.selected_exam_id,
+                    student_id=student['id'],
+                    question_id=question.id
+                )
+                st.session_state[f"current_image_path_{student['id']}_{question.id}"] = image_path_str
+            except Exception as e:
+                st.error(f"加载图片失败: {e}")
+                return
+            
+        if image_path_str:
+            try:
+                img_path = Path(image_path_str)
+                if img_path.is_file():
+                    st.image(str(img_path), use_container_width=True)
+                else:
+                    st.warning(f"图片路径无效或不是文件: {image_path_str}")
+            except Exception as e:
+                st.error(f"加载图片失败: {e}")
         else:
-            st.info("暂无图片")
+            st.info("该题目没有关联的图片。")
 
     @staticmethod
     def _display_ocr_results(question: Question, student: Dict) -> str:

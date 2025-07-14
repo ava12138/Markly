@@ -6,14 +6,14 @@ from __future__ import annotations
 import logging
 from fastapi import APIRouter, HTTPException, status, Depends, Header
 
-from core.db import (
+from db import (
     authenticate_user,
     create_session,
     delete_session,
     create_user,
     cleanup_expired_sessions,
 )
-from schemas import UserCreate
+from schemas import UserCreate, User
 from backend.schemas import (
     LoginRequest,
     LoginResponse,
@@ -22,11 +22,13 @@ from backend.schemas import (
     MessageResponse,
 )
 from backend.deps import get_current_user, require_authenticated_user
-from schemas import User
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["Authentication"])
+router = APIRouter(
+    prefix="/auth",
+    tags=["认证"],
+)
 
 
 @router.post("/login", response_model=LoginResponse, summary="用户登录")

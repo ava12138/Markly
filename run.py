@@ -18,58 +18,30 @@ load_dotenv(project_root / ".env")
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from utils.gpu_manager import get_free_gpu
 
 def find_free_port(start_port=8501, max_ports=50):
     """
     查找一个空闲的端口。
     """
     for port in range(start_port, start_port + max_ports):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            if s.connect_ex(('localhost', port)) != 0:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                # 设置端口可重用，避免TIME_WAIT状态影响
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                # 设置超时避免卡死
+                s.settimeout(1.0)
+                # 尝试绑定端口，如果成功则端口可用
+                s.bind(('localhost', port))
                 return port
+        except (OSError, socket.timeout):
+            # 端口被占用或超时，继续尝试下一个
+            continue
     print(f"❌ 在范围 {start_port}-{start_port+max_ports} 内未找到可用端口。")
     return None
-
-def check_requirements():
-    """检查环境和依赖"""
-    print("🔍 检查运行环境...")
-
-    # 检查.env文件
-    env_file = project_root / '.env'
-    if not env_file.exists():
-        print("❌ 未找到.env文件。请创建一个.env文件并配置API密钥。")
-        return False
-
-    # 检查data目录
-    data_dir = project_root / 'data'
-    if not data_dir.exists():
-        print("📁 创建data目录...")
-        data_dir.mkdir(exist_ok=True)
-
-    # 检查试卷文件
-    json_files = list(data_dir.glob('*.json'))
-    if not json_files:
-        print("ℹ️  data目录中未找到试卷配置文件。")
-    else:
-        print(f"✅ 找到 {len(json_files)} 个试卷配置文件。")
-
-    print("✅ 环境检查完成。")
-    return True
-
 
 def run_app():
     """启动应用"""
     print("\n🚀 启动成人高考智慧阅卷系统...")
-
-    # 动态选择GPU
-    print("🔍 正在为您选择最佳GPU...")
-    gpu_id = get_free_gpu()
-    if gpu_id is not None:
-        print(f"✅ 将使用 GPU {gpu_id}。")
-        os.environ['CUDA_VISIBLE_DEVICES'] = str(gpu_id)
-    else:
-        print("ℹ️  将由系统自动分配GPU。")
 
     # 动态选择端口
     print("🔍 正在为您寻找可用端口...")
@@ -103,6 +75,8 @@ def run_app():
             "streamlit",
             "run",
             str(app_file),
+            "--server.address",
+            "0.0.0.0",
             "--server.port",
             str(port)
         ]
@@ -116,11 +90,6 @@ def main():
     print("=" * 50)
     print("🎓 成人高考智慧阅卷系统")
     print("=" * 50)
-
-    # 检查环境
-    if not check_requirements():
-        print("\n❌ 环境检查失败，请解决上述问题后重试。")
-        return
 
     # 启动应用
     run_app()

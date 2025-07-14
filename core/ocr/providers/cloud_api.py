@@ -5,28 +5,17 @@
 import os
 import logging
 from PIL import Image
-import base64
-from io import BytesIO
 from openai import OpenAI
 from dotenv import load_dotenv
 
 from ..base import BaseOCRRecognizer
+from utils.image_utils import image_to_base64_uri
 
 # 加载环境变量以获取API配置
 load_dotenv()
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-
-def _convert_image_to_base64(image: Image.Image, format="JPEG") -> str:
-    """内部帮助函数：将Pillow Image对象转换为Base64数据URI"""
-    if format == "JPEG" and image.mode in ('RGBA', 'P'):
-        image = image.convert('RGB')
-    
-    buffered = BytesIO()
-    image.save(buffered, format=format)
-    img_str = base64.b64encode(buffered.getvalue()).decode()
-    return f"data:image/{format.lower()};base64,{img_str}"
 
 class CloudAPIRecognizer(BaseOCRRecognizer):
     """
@@ -88,7 +77,7 @@ class CloudAPIRecognizer(BaseOCRRecognizer):
             str: 识别出的文本内容
         """
         try:
-            image_base64 = _convert_image_to_base64(image)
+            image_base64 = image_to_base64_uri(image)
             
             content = [
                 {"type": "text", "text": prompt},

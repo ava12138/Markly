@@ -35,6 +35,7 @@ from .image_repo import (
     list_images_by_student,
     get_student_question_image,
     insert_image_record,
+    scan_and_insert_images,
 )
 from .result_repo import (
     upsert_ocr_result,
@@ -43,6 +44,8 @@ from .result_repo import (
     get_average_score_for_question,
     get_ocr_results_for_student,
     get_grade_result,
+    get_result,
+    get_student_completion_status,
 )
 from .student_repo import (
     create_student_if_not_exists,
@@ -60,6 +63,7 @@ from .misc_repo import (
     get_database_stats,
     deduplicate_images_for_exam,
     reset_table,
+    clear_exam_results,
 )
 from .question_repo import (
     list_questions_by_exam,
@@ -88,6 +92,12 @@ from .grading_history_repo import (
     get_grading_history,
     get_user_grading_history,
     get_question_grading_history,
+)
+from .stats_repo import (
+    get_system_overview_stats,
+    get_exam_detailed_stats,
+    get_grading_completion_stats,
+    get_ocr_completion_stats,
 )
 
 # --- 统一导出所有公共 API ---
@@ -121,6 +131,7 @@ __all__ = [
     "list_images_by_student",
     "get_student_question_image",
     "insert_image_record",
+    "scan_and_insert_images",
 
     # --- 结果管理 (result_repo) ---
     "upsert_ocr_result",
@@ -129,6 +140,39 @@ __all__ = [
     "get_average_score_for_question",
     "get_ocr_results_for_student",
     "get_grade_result",
+    "get_result",
+    "get_student_completion_status",
+    
+
+    # --- 用户管理 (user_repo) ---
+    "create_user",
+    "get_user_by_username",
+    "get_user_by_id",
+    "list_users",
+    "update_user",
+    "delete_user",
+    "verify_password",
+    "hash_password",
+
+    # --- auth 管理 (auth_repo) ---
+    "authenticate_user",
+    "create_session",
+    "get_session",
+    "delete_session",
+    "cleanup_expired_sessions",
+    "get_user_by_session",
+
+    # --- 历史记录 (grading_history_repo) ---
+    "record_grading_operation",
+    "get_grading_history",
+    "get_user_grading_history",
+    "get_question_grading_history",
+
+    # --- 统计信息 (stats_repo) ---
+    "get_system_overview_stats",
+    "get_exam_detailed_stats",
+    "get_grading_completion_stats",
+    "get_ocr_completion_stats",
 
     # --- 其他/通用 (misc_repo) ---
     "initialize_database",
@@ -136,4 +180,6 @@ __all__ = [
     "get_database_stats",
     "deduplicate_images_for_exam",
     "reset_table",
+    "clear_exam_results",
+
 ] 

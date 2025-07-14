@@ -37,6 +37,7 @@ class GradeRequest(BaseModel):
     answers: List[AnswerItem]
     mode: str = "local"
     user_id: Optional[int] = None  # 操作用户ID，用于记录历史
+    skip_history: bool = False  # 🔧 NEW: 是否跳过历史记录
 
 
 class GradeItem(BaseModel):
@@ -179,4 +180,36 @@ class GradingHistoryInfo(BaseModel):
 class GradingHistoryResponse(BaseModel):
     """阅卷历史响应"""
     exam_id: str = Field(..., description="考试ID")
-    history: List[GradingHistoryInfo] 
+    history: List[GradingHistoryInfo]
+
+
+# ===== 统计信息相关 API 模型 =====
+
+class ExamStatsInfo(BaseModel):
+    """单个试卷的统计信息"""
+    exam_id: str = Field(..., description="试卷ID")
+    exam_name: str = Field(..., description="试卷名称")
+    total_students: int = Field(..., description="学生总数")
+    total_questions: int = Field(..., description="题目总数")
+    ocr_progress: float = Field(..., description="OCR识别进度 (0.0-1.0)")
+    grading_progress: float = Field(..., description="评分进度 (0.0-1.0)")
+    avg_score: Optional[float] = Field(None, description="平均分")
+    max_score: Optional[float] = Field(None, description="最高分")
+    min_score: Optional[float] = Field(None, description="最低分")
+
+
+class SystemOverviewResponse(BaseModel):
+    """系统概览统计响应"""
+    total_exams: int = Field(..., description="试卷总数")
+    total_students: int = Field(..., description="学生总数")
+    total_questions: int = Field(..., description="题目总数")
+    total_ocr_tasks: int = Field(..., description="OCR任务总数")
+    completed_ocr_tasks: int = Field(..., description="已完成OCR任务数")
+    total_grading_tasks: int = Field(..., description="评分任务总数")
+    completed_grading_tasks: int = Field(..., description="已完成评分任务数")
+    overall_ocr_progress: float = Field(..., description="全局OCR进度 (0.0-1.0)")
+    overall_grading_progress: float = Field(..., description="全局评分进度 (0.0-1.0)")
+    recent_activity_count: int = Field(..., description="最近活动数量")
+    exams: List[ExamStatsInfo] = Field(..., description="各试卷详细统计")
+
+

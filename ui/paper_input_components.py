@@ -8,9 +8,8 @@ from typing import Tuple
 import streamlit as st
 from PIL import Image
 
-from core.ocr import RECOGNIZER_MAP
 from utils.session_manager import SessionManager
-from utils.image_manager import ImageManager
+from utils.image_utils import preprocess_image
 
 from .base_components import BaseUIComponents
 
@@ -44,10 +43,15 @@ class PaperInputUIComponents(BaseUIComponents):
     def _create_paper_input_ocr_config_section() -> str:
         st.sidebar.subheader("1. 配置识别模型")
         current_ocr_mode = st.session_state.get("current_ocr_mode")
+
+        # 从 SessionManager 获取可用模式
+        available_modes = SessionManager.get_available_modes()
+        ocr_modes = available_modes.get("ocr_modes", [])
+
         ocr_mode = st.sidebar.selectbox(
             "选择OCR识别器模式",
-            options=list(RECOGNIZER_MAP.keys()),
-            index=list(RECOGNIZER_MAP.keys()).index(current_ocr_mode) if current_ocr_mode in RECOGNIZER_MAP else 0,
+            options=ocr_modes,
+            index=ocr_modes.index(current_ocr_mode) if current_ocr_mode in ocr_modes else 0,
         )
         SessionManager.update_ocr_mode(ocr_mode)
         return ocr_mode
@@ -65,7 +69,7 @@ class PaperInputUIComponents(BaseUIComponents):
 
         if uploaded_paper:
             original_image = Image.open(uploaded_paper)
-            processed_image = ImageManager.preprocess_image(original_image)
+            processed_image = preprocess_image(original_image)
             if processed_image:
                 st.session_state.paper_image = processed_image
                 st.sidebar.success("试卷图片已上传并预处理完成")
@@ -89,7 +93,7 @@ class PaperInputUIComponents(BaseUIComponents):
         )
         if uploaded_answer:
             original_answer_image = Image.open(uploaded_answer)
-            processed_answer_image = ImageManager.preprocess_image(original_answer_image)
+            processed_answer_image = preprocess_image(original_answer_image)
             if processed_answer_image:
                 st.session_state.answer_image = processed_answer_image
             else:

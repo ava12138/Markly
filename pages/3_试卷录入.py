@@ -3,12 +3,9 @@ import logging
 from pathlib import Path
 import sys
 from dotenv import load_dotenv
-from typing import Optional, Tuple
 from ui.base_components import BaseUIComponents
-from utils.config_manager import ConfigManager
 from utils.file_loader import save_exam_paper
 from ui.auth_components import AuthUIComponents as AuthUI
-
 # --- 初始化与导入 ---
 # 首先加载环境变量
 project_root = Path(__file__).parent.parent
@@ -37,13 +34,16 @@ BaseUIComponents._apply_custom_css()
 missing_vars = st.session_state.config_manager.get_missing_vars()
 BaseUIComponents.display_env_config_warning(missing_vars)
 
+# -------- 可用模式（通过API获取并缓存） --------
+available_modes = SessionManager.get_available_modes()
+ocr_modes = available_modes.get("ocr_modes", [])
+
 # 默认 OCR 模式 remote 优先
-from core.ocr import RECOGNIZER_MAP
 if st.session_state.current_ocr_mode is None:
     preferred = ['remote', 'api', 'local']
     st.session_state.current_ocr_mode = next(
-        (m for m in preferred if m in RECOGNIZER_MAP),
-        list(RECOGNIZER_MAP.keys())[0] if RECOGNIZER_MAP else 'remote'
+        (m for m in preferred if m in ocr_modes),
+        ocr_modes[0] if ocr_modes else 'remote'
     )
 
 def handle_save(form_data: dict):

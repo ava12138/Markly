@@ -4,15 +4,43 @@ from __future__ import annotations
 提供按考试列出学生的接口。
 """
 
+import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Depends
 
-from core.db.exam_repo import exam_exists
-from core.db.student_repo import list_students, get_student_by_id
-from ..schemas import StudentInfo, StudentsResponse
+from db import (
+    exam_exists,
+    list_students,
+    get_student_by_id,
+    get_student_completion_status as db_get_student_completion_status,
+)
+from backend.deps import require_authenticated_user
+from backend.schemas import StudentsResponse, StudentInfo
+from schemas import User
+logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(
+    prefix="/students",
+    tags=["学生"],
+)
+
+
+@router.get("/display/{exam_id}", response_model=StudentInfo, summary="获取用于UI展示的首个学生")
+async def get_display_student(exam_id: str) -> StudentInfo:
+    """
+    获取用于UI展示的第一个学生信息。
+    "第一个"是按 'id' 排序的第一个学生，以确保每次展示一致。
+    """
+    if not exam_exists(exam_id):
+        raise HTTPException(status_code=404, detail=f"考试 {exam_id} 未找到")
+        
+    students = list_students(exam_id=exam_id, limit=1, sort_by="id", order="asc")
+    if not students:
+        raise HTTPException(status_code=404, detail=f"考试 '{exam_id}' 未找到任何学生记录。")
+    
+    student = students[0]
+    return StudentInfo(**student)
 
 
 @router.get("/{exam_id}", response_model=StudentsResponse, summary="列出指定考试的学生列表")
@@ -48,4 +76,33 @@ async def get_student_info(student_id: int) -> StudentInfo:
         id=student["id"],
         secret_code=student["secret_code"],
         total_score=student["total_score"]
-    ) 
+    )
+
+
+@router.get("/completion-status/{exam_id}/{student_id}", summary="获取学生完成状态")
+async def get_student_completion_status(
+    exam_id: str,
+    student_id: int,
+    current_user: User = Depends(require_authenticated_user)
+):
+    """获取学生的OCR和评分完成状态"""
+    try:
+        # 验证学生是否存在
+        student = get_student_by_id(student_id)
+        if not student:
+            raise HTTPException(status_code=404, detail=f"学生 {student_id} 不存在")
+        
+        # 获取完成状态
+        status_data = db_get_student_completion_status(exam_id, student_id)
+        
+        return {
+            "success": True,
+            "status": status_data,
+            "message": "成功获取学生完成状态"
+        }
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"获取学生完成状态失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"获取状态失败: {str(e)}") 

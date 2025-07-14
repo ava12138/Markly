@@ -19,6 +19,7 @@ __all__ = [
     "get_grade_result",
     "get_result",
     "get_results_with_user_info",
+    "get_student_completion_status",
 ]
 
 logger = logging.getLogger(__name__)
@@ -182,6 +183,8 @@ def get_results_with_user_info(exam_id: str, student_id: int = None) -> List[dic
         db.close()
 
 
+# ==================== Core层其他操作相关 ====================
+
 def get_average_score_for_question(exam_id: str, question_id: int) -> float:
     """
     计算并返回指定考试中某道题的平均分。
@@ -198,197 +201,187 @@ def get_average_score_for_question(exam_id: str, question_id: int) -> float:
         cursor = db.conn.cursor()
         cursor.execute(
             "SELECT AVG(score) FROM results WHERE exam_id = ? AND question_id = ? AND score IS NOT NULL",
-            (exam_id, question_id)
+            (exam_id, question_id),
         )
         result = cursor.fetchone()
-        return result[0] if result and result[0] is not None else 0.0
+        if result and result[0] is not None:
+            return float(result[0])
+        else:
+            return 0.0
     except Exception as e:
-        logger.error(f"为考试 '{exam_id}' 题目 {question_id} 计算平均分时出错: {e}", exc_info=True)
+        logger.error(f"计算题目 '{question_id}' 在考试 '{exam_id}' 中的平均分时出错: {e}", exc_info=True)
         return 0.0
     finally:
         db.close()
 
 
-# ==================== Core层其他操作相关 ====================
-
 def upsert_ocr_result(result: OcrResult, user_id: int = None) -> None:
     """
-    插入或更新单条OCR识别结果。
-    
+    更新或插入OCR识别结果。
+
     Args:
-        result: OcrResult 数据模型对象，包含了所有必要信息。
-        user_id: 操作用户ID，用于记录历史
+        result: 包含OCR识别结果的 OcrResult 对象。
+        user_id: 操作用户ID（可选）。
     """
-    logger.debug(f"开始写入OCR结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
-    
-    # 获取旧值用于历史记录
-    old_text = None
-    if user_id:
-        try:
-            old_result = get_result(result.exam_id, result.student_id, result.question_id)
-            old_text = old_result.get("recognized_text") if old_result else None
-        except:
-            pass
-    
-    sql = """
-    INSERT INTO results (exam_id, student_id, question_id, recognized_text, updated_by, updated_at)
-    VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-    ON CONFLICT(exam_id, student_id, question_id) 
-    DO UPDATE SET 
-        recognized_text = excluded.recognized_text,
-        updated_by = excluded.updated_by,
-        updated_at = CURRENT_TIMESTAMP;
-    """
+    logger.debug(f"保存OCR结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
+
     db = _get_db()
-    try:
-        with db.conn:
+    with db.conn:
+        # 检查是否已有记录
+        existing = db.conn.execute(
+            "SELECT id FROM results WHERE exam_id = ? AND student_id = ? AND question_id = ?",
+            (result.exam_id, result.student_id, result.question_id)
+        ).fetchone()
+
+        if existing:
+            # 更新现有记录
             db.conn.execute(
-                sql, (result.exam_id, result.student_id, result.question_id, result.recognized_text, user_id)
+                """UPDATE results 
+                   SET recognized_text = ?, updated_by = ?, updated_at = datetime('now', '+8 hours') 
+                   WHERE exam_id = ? AND student_id = ? AND question_id = ?""",
+                (result.recognized_text, user_id, result.exam_id, result.student_id, result.question_id)
             )
-        
-        # 记录历史（如果有用户ID且内容发生变化）
-        if user_id and old_text != result.recognized_text:
-            from .grading_history_repo import record_grading_operation
-            record_grading_operation(
-                exam_id=result.exam_id,
-                student_id=result.student_id,
-                question_id=result.question_id,
-                user_id=user_id,
-                operation_type="ocr_edit",
-                old_value=old_text,
-                new_value=result.recognized_text
+            logger.debug(f"已更新OCR结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
+        else:
+            # 插入新记录
+            db.conn.execute(
+                """INSERT INTO results (exam_id, student_id, question_id, recognized_text, created_by, updated_by, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, datetime('now', '+8 hours'), datetime('now', '+8 hours'))""",
+                (result.exam_id, result.student_id, result.question_id, result.recognized_text, user_id, user_id)
             )
-        
-        logger.info(f"成功写入OCR结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
-    except Exception as e:
-        logger.error(f"写入OCR结果失败: E{result.exam_id}-S{result.student_id}-Q{result.question_id}, 错误: {e}", exc_info=True)
-        raise
-    finally:
-        db.close()
+            logger.debug(f"已插入新OCR结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
+
+    db.close()
 
 
 def upsert_grade_result(result: GradeResult, user_id: int = None) -> None:
     """
-    插入或更新单条阅卷结果。
-    
+    更新或插入评分结果。
+
     Args:
-        result: GradeResult 数据模型对象，包含了所有必要信息。
-        user_id: 操作用户ID，用于记录历史
+        result: 包含评分结果的 GradeResult 对象。
+        user_id: 操作用户ID（可选）。
     """
-    logger.debug(f"开始写入阅卷结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}, 分数: {result.score}")
-    
-    # 获取旧值用于历史记录
-    old_score = None
-    old_comment = None
-    if user_id:
-        try:
-            old_result = get_result(result.exam_id, result.student_id, result.question_id)
-            if old_result:
-                old_score = old_result.get("score")
-                old_comment = old_result.get("grader_comment")
-        except:
-            pass
-    
-    sql = """
-    INSERT INTO results (exam_id, student_id, question_id, score, grader_comment, updated_by, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-    ON CONFLICT(exam_id, student_id, question_id) 
-    DO UPDATE SET 
-        score = excluded.score, 
-        grader_comment = excluded.grader_comment,
-        updated_by = excluded.updated_by,
-        updated_at = CURRENT_TIMESTAMP;
-    """
+    logger.debug(f"保存评分结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}, 分数: {result.score}")
+
     db = _get_db()
-    try:
-        with db.conn:
+    with db.conn:
+        # 检查是否已有记录
+        existing = db.conn.execute(
+            "SELECT id FROM results WHERE exam_id = ? AND student_id = ? AND question_id = ?",
+            (result.exam_id, result.student_id, result.question_id)
+        ).fetchone()
+
+        if existing:
+            # 更新现有记录
             db.conn.execute(
-                sql,
-                (
-                    result.exam_id,
-                    result.student_id,
-                    result.question_id,
-                    result.score,
-                    result.grader_comment,
-                    user_id,
-                ),
+                """UPDATE results 
+                   SET score = ?, grader_comment = ?, updated_by = ?, updated_at = datetime('now', '+8 hours') 
+                   WHERE exam_id = ? AND student_id = ? AND question_id = ?""",
+                (result.score, result.grader_comment, user_id, result.exam_id, result.student_id, result.question_id)
             )
-        
-        # 记录历史（只有人为操作才记录，AI批量阅卷不记录）
-        if user_id and (old_score != result.score or old_comment != result.grader_comment):
-            from .grading_history_repo import record_grading_operation
-            # 根据变化类型记录不同的操作类型
-            if old_score != result.score:
-                operation_type = "score_edit"  # 编辑分数
-                record_grading_operation(
-                    exam_id=result.exam_id,
-                    student_id=result.student_id,
-                    question_id=result.question_id,
-                    user_id=user_id,
-                    operation_type=operation_type,
-                    old_score=old_score,
-                    new_score=result.score,
-                    old_value=old_comment,
-                    new_value=result.grader_comment
-                )
-            elif old_comment != result.grader_comment:
-                operation_type = "manual_grade"  # 修正grade
-                record_grading_operation(
-                    exam_id=result.exam_id,
-                    student_id=result.student_id,
-                    question_id=result.question_id,
-                    user_id=user_id,
-                    operation_type=operation_type,
-                    old_score=old_score,
-                    new_score=result.score,
-                    old_value=old_comment,
-                    new_value=result.grader_comment
-                )
-        
-        logger.info(f"成功写入阅卷结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
-    except Exception as e:
-        logger.error(f"写入阅卷结果失败: E{result.exam_id}-S{result.student_id}-Q{result.question_id}, 错误: {e}", exc_info=True)
-        raise
-    finally:
-        db.close()
+            logger.debug(f"已更新评分结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
+        else:
+            # 插入新记录
+            db.conn.execute(
+                """INSERT INTO results (exam_id, student_id, question_id, score, grader_comment, created_by, updated_by, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', '+8 hours'), datetime('now', '+8 hours'))""",
+                (result.exam_id, result.student_id, result.question_id, result.score, result.grader_comment, user_id, user_id)
+            )
+            logger.debug(f"已插入新评分结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
+
+    db.close()
 
 
 def calculate_and_update_student_total_score(exam_id: str, student_id: int) -> float:
     """
-    计算并更新学生的总分。
-    
-    该函数会查询数据库中该学生在指定考试中所有题目的得分，
-    计算总分，并更新 students 表中的 total_score 字段。
-    
+    计算并更新学生在指定考试中的总分。
+
     Args:
         exam_id: 考试ID。
         student_id: 学生ID。
-        
+
     Returns:
-        计算出的总分。
+        float: 计算出的总分。
     """
-    logger.debug(f"开始计算学生总分: E{exam_id}-S{student_id}")
-    
+    logger.debug(f"计算学生总分: E{exam_id}-S{student_id}")
+
     db = _get_db()
     try:
-        # 计算该学生在该考试中所有题目的得分总和
         cursor = db.conn.cursor()
         cursor.execute(
             "SELECT SUM(score) FROM results WHERE exam_id = ? AND student_id = ? AND score IS NOT NULL",
-            (exam_id, student_id)
+            (exam_id, student_id),
         )
         result = cursor.fetchone()
-        total_score = result[0] if result and result[0] is not None else 0.0
-        
-        # 更新 students 表中的总分
+        total_score = float(result[0]) if result and result[0] is not None else 0.0
+
+        # 更新学生总分
         update_student_total_score(exam_id, student_id, total_score)
-        
-        logger.info(f"成功更新学生总分: E{exam_id}-S{student_id}, 总分: {total_score}")
+
+        logger.debug(f"学生总分已更新: E{exam_id}-S{student_id}, 总分: {total_score}")
         return total_score
+    except Exception as e:
+        logger.error(f"计算学生总分时出错: E{exam_id}-S{student_id}, 错误: {e}", exc_info=True)
+        return 0.0
+    finally:
+        db.close()
+
+def get_student_completion_status(exam_id: str, student_id: int) -> dict:
+    """
+    获取单个学生的完成状态统计。
+    
+    Args:
+        exam_id: 试卷ID
+        student_id: 学生ID
+        
+    Returns:
+        学生完成状态字典
+    """
+    logger.debug(f"获取学生 S{student_id} 在试卷 E{exam_id} 的完成状态")
+    
+    db = _get_db()
+    try:
+        # 总题目数
+        total_questions = db.conn.execute(
+            "SELECT COUNT(*) FROM questions WHERE exam_id = ?",
+            (exam_id,)
+        ).fetchone()[0]
+        
+        # OCR完成数
+        ocr_completed = db.conn.execute(
+            """SELECT COUNT(*) FROM results 
+            WHERE exam_id = ? AND student_id = ? 
+            AND recognized_text IS NOT NULL AND recognized_text != ''""",
+            (exam_id, student_id)
+        ).fetchone()[0]
+        
+        # 评分完成数
+        grading_completed = db.conn.execute(
+            """SELECT COUNT(*) FROM results 
+            WHERE exam_id = ? AND student_id = ? AND score IS NOT NULL""",
+            (exam_id, student_id)
+        ).fetchone()[0]
+        
+        return {
+            "student_id": student_id,
+            "total_questions": total_questions,
+            "ocr_completed": ocr_completed,
+            "grading_completed": grading_completed,
+            "ocr_rate": (ocr_completed / total_questions * 100) if total_questions > 0 else 0,
+            "grading_rate": (grading_completed / total_questions * 100) if total_questions > 0 else 0
+        }
         
     except Exception as e:
-        logger.error(f"计算和更新学生总分失败: E{exam_id}-S{student_id}, 错误: {e}", exc_info=True)
-        return 0.0
+        logger.error(f"获取学生完成状态失败: {e}", exc_info=True)
+        return {
+            "student_id": student_id,
+            "total_questions": 0,
+            "ocr_completed": 0,
+            "grading_completed": 0,
+            "ocr_rate": 0,
+            "grading_rate": 0
+        }
     finally:
         db.close()
 

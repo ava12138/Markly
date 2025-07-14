@@ -7,7 +7,7 @@ import logging
 from typing import List
 from fastapi import APIRouter, HTTPException, status, Depends
 
-from core.db import (
+from db import (
     list_users,
     get_user_by_id,
     update_user,
@@ -26,7 +26,10 @@ from schemas import User
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["User Management"])
+router = APIRouter(
+    prefix="/users",
+    tags=["用户管理"],
+)
 
 
 @router.get("", response_model=UsersResponse, summary="获取用户列表")

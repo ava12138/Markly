@@ -6,8 +6,6 @@ from typing import Dict, List, Tuple, Optional
 
 from dotenv import load_dotenv
 from ui.base_components import BaseUIComponents
-from core.ocr import RECOGNIZER_MAP
-from core.graders import GRADER_MAP
 
 # 首先加载环境变量
 project_root = Path(__file__).parent.parent  # 修正为项目根目录
@@ -29,13 +27,12 @@ from schemas import ExamPaper, Question
 from utils.session_manager import SessionManager
 from ui.grading_components import GradingUIComponents as GradingUI
 from ui.auth_components import AuthUIComponents as AuthUI
-from utils.image_manager import ImageManager
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 # 页面配置
-st.set_page_config(page_title="智慧阅卷", layout="wide")
+st.set_page_config(page_title="阅卷审核", layout="wide")
 
 # 添加CSS隐藏主页面的标题
 st.markdown("""
@@ -61,62 +58,76 @@ BaseUIComponents._apply_custom_css()
 missing_vars = st.session_state.config_manager.get_missing_vars()
 BaseUIComponents.display_env_config_warning(missing_vars)
 
+# -------- 可用模式（通过API获取并缓存） --------
+available_modes = SessionManager.get_available_modes()
+ocr_modes = available_modes.get("ocr_modes", [])
+grader_modes = available_modes.get("grader_modes", [])
+
 # -------- 默认 OCR / Grader 模式（remote 优先） --------
 if st.session_state.current_ocr_mode is None:
     preferred = ['remote', 'api', 'local']
     st.session_state.current_ocr_mode = next(
-        (m for m in preferred if m in RECOGNIZER_MAP),
-        list(RECOGNIZER_MAP.keys())[0] if RECOGNIZER_MAP else 'remote'
+        (m for m in preferred if m in ocr_modes),
+        ocr_modes[0] if ocr_modes else 'remote'
     )
 
 if st.session_state.current_grader_mode is None:
     st.session_state.current_grader_mode = (
-        list(GRADER_MAP.keys())[0] if GRADER_MAP else None
+        grader_modes[0] if grader_modes else None
     )
 
 def run_single_recognition(exam_paper: ExamPaper, student: Dict, question: Question, ocr_mode: str):
     """单题识别流程"""
     with st.spinner(f"正在识别题目 {question.id}..."):
         try:
-            image_paths = ImageManager.assign_images_to_question(exam_paper.id, question.id, student['id'])
-            if not image_paths:
+            # 获取图片路径
+            try:
+                image_path = api_client.assign_image(
+                    exam_id=exam_paper.id, student_id=student['id'], question_id=question.id
+                )
+                if image_path:
+                    st.session_state[f"current_image_path_{student['id']}_{question.id}"] = image_path
+            except Exception as e:
+                logger.error(f"分配图片失败(题目{question.id} 学生{student['id']}): {e}", exc_info=True)
+                st.error(f"分配图片失败: {e}")
+                return
+            
+            if not image_path:
                 st.warning(f"题目 {question.id} 没有分配到图片")
                 return
             
-            ocr_texts_for_question = []
-            for img_path in image_paths:
-                if not img_path.exists():
-                    logger.warning(f"图片不存在: {img_path}")
-                    continue
-                
-                # 读取文件二进制内容（保持 PNG/JPEG 编码），避免 t​obytes() 原始像素导致解析失败
-                with open(img_path, "rb") as _f:
-                    img_bytes = _f.read()
+            img_path_obj = Path(image_path)
+            if not img_path_obj.exists():
+                logger.warning(f"图片不存在: {image_path}")
+                return
 
-                try:
-                    text = api_client.ocr(
-                        img_bytes,
-                        exam_id=exam_paper.id,
-                        student_id=student['id'],
-                        question_id=question.id,
-                        mode=ocr_mode,
-                        question_type=question.question_type,
-                    )
-                    ocr_texts_for_question.append(text)
-                except Exception as e:
-                    logger.error(f"OCR 调用失败(题目{question.id} 图片{img_path.name}): {e}", exc_info=True)
-            
-            # 第一阶段保存：识别完成后立即保存到数据库
-            final_text = "; ".join(filter(None, ocr_texts_for_question))
-            user_id = auth_manager.get_current_user_id() if auth_manager else None
-            api_client.patch_ocr_text(exam_paper.id, student['id'], question.id, final_text, user_id)
-            
-            # 更新session state
-            session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
-            st.session_state[session_key] = final_text
-            
-            st.toast(f"题目 {question.id} 识别完成！")
-            st.rerun()
+            with open(img_path_obj, "rb") as _f:
+                img_bytes = _f.read()
+
+            try:
+                text = api_client.ocr(
+                    img_bytes,
+                    exam_id=exam_paper.id,
+                    student_id=student['id'],
+                    question_id=question.id,
+                    mode=ocr_mode,
+                    question_type=question.question_type,
+                )
+                
+                # 第一阶段保存：识别完成后立即保存到数据库
+                user_id = auth_manager.get_current_user_id() if auth_manager else None
+                api_client.patch_ocr_text(exam_paper.id, student['id'], question.id, text, user_id)
+                
+                # 更新session state
+                session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
+                st.session_state[session_key] = text
+                
+                st.toast(f"题目 {question.id} 识别完成！")
+                st.rerun()
+
+            except Exception as e:
+                logger.error(f"OCR 调用失败(题目{question.id} 图片{image_path}): {e}", exc_info=True)
+                st.error(f"OCR 调用失败: {e}")
             
         except Exception as e:
             logger.error(f"单题识别失败 - 题目 {question.id}: {e}", exc_info=True)
@@ -190,40 +201,48 @@ def run_recognition_with_ui(exam_paper: ExamPaper, student: Dict, ocr_mode: str)
         progress_text = f"正在识别题目 {question.id} ({i+1}/{total_questions})"
         progress_bar.progress((i + 1) / total_questions, progress_text)
 
-        image_paths = ImageManager.assign_images_to_question(exam_paper.id, question.id, student['id'])
-        if not image_paths:
+        # 获取图片路径
+        try:
+            image_path = api_client.assign_image(
+                exam_id=exam_paper.id, student_id=student['id'], question_id=question.id
+            )
+            if image_path:
+                st.session_state[f"current_image_path_{student['id']}_{question.id}"] = image_path
+        except Exception as e:
+            logger.error(f"分配图片失败(题目{question.id} 学生{student['id']}): {e}", exc_info=True)
+            st.error(f"分配图片失败: {e}")
+            continue
+
+        if not image_path:
             logger.info(f"学生 {student['id']} 的题目 {question.id} 没有分配到图片。")
             continue
          
         images_found_for_student = True
-        ocr_texts_for_question = []
-        for img_path in image_paths:
-            try:
-                if not img_path.exists():
-                    logger.warning(f"图片不存在: {img_path}")
-                    continue
-                
-                with open(img_path, "rb") as _f:
-                    img_bytes = _f.read()
-
-                text = api_client.ocr(
-                    img_bytes,
-                    exam_id=exam_paper.id,
-                    student_id=student['id'],
-                    question_id=question.id,
-                    mode=ocr_mode,
-                    question_type=question.question_type,
-                )
-                ocr_texts_for_question.append(text)
-            except Exception as e:
-                logger.error(f"准备图片 {img_path} OCR 任务出错: {e}", exc_info=True)
-                st.error(f"准备图片 {img_path.name} 时发生错误。")
         
-        # 顺序识别完毕
-        final_text = "; ".join(filter(None, ocr_texts_for_question))
-        user_id = auth_manager.get_current_user_id() if auth_manager else None
-        api_client.patch_ocr_text(exam_paper.id, student['id'], question.id, final_text, user_id)
+        try:
+            img_path_obj = Path(image_path)
+            if not img_path_obj.exists():
+                logger.warning(f"图片不存在: {image_path}")
+                continue
+            
+            with open(img_path_obj, "rb") as _f:
+                img_bytes = _f.read()
 
+            text = api_client.ocr(
+                img_bytes,
+                exam_id=exam_paper.id,
+                student_id=student['id'],
+                question_id=question.id,
+                mode=ocr_mode,
+                question_type=question.question_type,
+            )
+            # 顺序识别完毕
+            user_id = auth_manager.get_current_user_id() if auth_manager else None
+            api_client.patch_ocr_text(exam_paper.id, student['id'], question.id, text, user_id)
+        except Exception as e:
+            logger.error(f"处理图片 {image_path} OCR 任务出错: {e}", exc_info=True)
+            st.error(f"处理图片 {image_path} 时发生错误。")
+        
     progress_bar.empty()
     if not images_found_for_student:
         st.warning(f"学生 {student.get('name', student['id'])} 没有任何关联的答题卡图片，跳过识别。")
@@ -277,27 +296,32 @@ def run_grading_with_ui(exam_paper: ExamPaper, grader_mode: str):
             st.error(f"阅卷失败: {e}")
 
 def get_or_select_display_student(selected_paper: ExamPaper) -> Optional[Dict]:
-    """如果session state中有选中的学生，则直接返回；否则，获取该试卷的第一个学生作为展示学生。"""
-    if "selected_student" in st.session_state:
-        # 确保选中的学生属于当前试卷
-        if st.session_state.selected_student.get("exam_id") == selected_paper.id:
-            return st.session_state.selected_student
-
-    # 如果没有选中的学生，或学生不属于当前试卷，则获取默认学生
-    with st.spinner("获取默认学生..."):
-        display_student = ImageManager.get_display_student(selected_paper.id)
+    """
+    安全地从 session_state 获取当前选中的学生。
+    选择和状态更新逻辑已经完全移至侧边栏组件中。
+    """
+    if not selected_paper:
+        return None
     
-    if display_student:
-        st.session_state.selected_student = display_student
-        SessionManager.load_student_results_to_state(selected_paper.id, display_student['id'])
-    else:
-        st.warning(f"试卷 {selected_paper.name} 下未找到任何学生记录。")
-    return display_student
+    selected_student = st.session_state.get("selected_student")
+
+    # 验证选中的学生是否属于当前活动试卷
+    if selected_student and st.session_state.get("current_exam_id_for_students") == selected_paper.id:
+        students_map = st.session_state.get("students_map", {})
+        if selected_student.get("id") in students_map:
+             return selected_student
+
+    # 如果没有选中学生或学生不匹配，侧边栏会选择一个默认学生并触发 rerun，
+    # 因此在这里返回 None 是安全的，页面会在下一次刷新时获得正确的学生。
+    return None
 
 def handle_batch_recognition(selected_paper: ExamPaper, display_student: Dict, ocr_mode: str, start_recognition: bool):
-    """处理批量识别操作"""
+    """处理批量识别操作 - 改为串行识别"""
     if not start_recognition:
         return
+    
+    # 🔧 简化：直接使用串行识别，移除复杂的批处理逻辑
+    st.info("📋 开始串行识别处理...")
     run_recognition_with_ui(selected_paper, display_student, ocr_mode)
 
 def process_questions_and_single_operations(selected_paper, display_student, ocr_mode, grader_mode, sorted_questions):

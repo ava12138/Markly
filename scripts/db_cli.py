@@ -19,32 +19,31 @@ from pathlib import Path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-from core.db.exam_repo import (
-    save_exam_paper, list_exam_papers, get_exam_paper
-)
-from core.db.question_repo import list_questions_by_exam
-from core.db.image_repo import (
-    get_student_question_image, list_images_by_exam
-)
-from core.db.student_repo import (
-    list_students, count_students_per_exam, get_average_total_score_for_exam
-)
-from core.db.result_repo import (
-    calculate_and_update_student_total_score, get_average_score_for_question
-)
-from core.db.misc_repo import (
-    initialize_database,
+from db import (
+    DB_PATH,
+    DatabaseManager,
+    calculate_and_update_student_total_score,
     clear_exam_data,
     clear_exam_results,
+    count_students_per_exam,
+    create_user,
     deduplicate_images_for_exam,
+    get_average_score_for_question,
+    get_average_total_score_for_exam,
+    get_exam_paper,
+    get_student_question_image,
+    get_user_by_username,
+    initialize_database,
+    list_exam_papers,
+    list_images_by_exam,
+    list_questions_by_exam,
+    list_students,
     reset_table,
+    save_exam_paper,
     scan_and_insert_images,
 )
-from schemas import ExamPaper, Question
-from core.db.user_repo import create_user, get_user_by_username
-from schemas import UserCreate
-from core.db.manager import DatabaseManager
-from core.db import DB_PATH
+from schemas import ExamPaper, Question, UserCreate
+
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -242,22 +241,24 @@ def cmd_deduplicate_images(args):
 def cmd_clear_exam(args):
     """清除指定考试的所有数据"""
     exam_id = args.exam_id
-    
-    if not args.force:
-        confirm = input(f"警告：此操作将永久删除考试 '{exam_id}' 的所有相关数据，包括题目、学生、图片和结果！\n确定要继续吗？(y/N): ")
-        if confirm.lower() != 'y':
-            print("操作已取消。")
-            return
     if args.clear_results:
+        if not args.force:
+            confirm = input(f"警告：此操作将永久删除考试 '{exam_id}' 的所有结果！\n确定要继续吗？(y/N): ")
+            if confirm.lower() != 'y':
+                print("操作已取消。")
+                return
         clear_exam_results(exam_id)
         print(f"考试 '{exam_id}' 的所有结果已成功清除。")
     elif args.clear_data:
-        try:
-            clear_exam_data(exam_id)
-            print(f"考试 '{exam_id}' 的所有数据已成功清除。")
-        except Exception as e:
-            print(f"清除失败: {e}")
-            logger.error(f"清除考试数据失败: {e}", exc_info=True)
+        if not args.force:
+            confirm = input(f"警告：此操作将永久删除考试 '{exam_id}' 的所有相关数据，包括题目、学生、图片和结果！\n确定要继续吗？(y/N): ")
+            if confirm.lower() != 'y':
+                print("操作已取消。")
+                return
+        clear_exam_data(exam_id)
+        print(f"考试 '{exam_id}' 的所有题目、学生、图片和结果数据已成功清除。")
+
+    print(f"操作成功完成。")
 
 
 def cmd_init_admin(args):

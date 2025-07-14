@@ -1,45 +1,70 @@
 from __future__ import annotations
-
-"""backend.main
-FastAPI 主入口，统一注册路由、中间件，并提供 `app` 供 Uvicorn / Gunicorn 调用。
-"""
-
+import os
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from backend import routers
 
-from .routers import api_router
+# --- 生命周期事件 ---
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期管理"""
+    # 启动时
+    if os.getenv("ENABLE_LOCAL_GPU", "true").lower() == "true":
+        try:
+            from core.ocr.providers.local_service.service import get_ocr_service
+            get_ocr_service()
+            app.state.local_ocr_service_failed = False
+        except ImportError:
+            app.state.local_ocr_service_failed = True
+    
+    yield
+    
+    # 关闭时 - 清理OCR服务资源
+    try:
+        if os.getenv("ENABLE_LOCAL_GPU", "true").lower() == "true":
+            if not getattr(app.state, 'local_ocr_service_failed', False):
+                from core.ocr.providers.local_service.service import get_ocr_service
+                service = get_ocr_service()
+                service.stop_service()
+                import logging
+                logger = logging.getLogger(__name__)
+                logger.info("OCR 服务已停止")
+                
+    except Exception as e:
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.error(f"应用关闭时清理资源失败: {e}", exc_info=True)
 
-# 创建 FastAPI 实例
-app = FastAPI(title="XM Backend API", version="1.0.0")
+# --- 应用初始化 ---
+app = FastAPI(
+    title="智慧阅卷系统后端 API",
+    version="1.0.0",
+    lifespan=lifespan
+)
 
-# CORS 设置：按需修改
+# --- 中间件 ---
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 生产环境建议配置允许域名
+    allow_origins=["*"],  # 在生产环境中建议配置允许的域名
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# 注册子路由
-app.include_router(api_router)
+# --- 路由 ---
+app.include_router(routers.auth_router)
+app.include_router(routers.users_router)
+app.include_router(routers.exams_router)
+app.include_router(routers.students_router)
+app.include_router(routers.images_router)
+app.include_router(routers.results_router)
+app.include_router(routers.ocr_router)
+app.include_router(routers.grade_router)
+app.include_router(routers.stats_router)
+app.include_router(routers.config_router)
+app.include_router(routers.control_router)
 
-
-@app.get("/", tags=["Utility"], summary="API主页")
-async def root():
-    """API主页，显示基本信息。"""
-    return {
-        "name": "智慧阅卷系统 Backend API",
-        "version": "1.0.0",
-        "description": "成人高考智慧阅卷系统的后端API服务",
-        "endpoints": {
-            "health": "/ping",
-            "docs": "/docs",
-            "redoc": "/redoc"
-        }
-    }
-
-@app.get("/ping", tags=["Utility"], summary="健康检查")
-async def ping():
-    """健康检查端点，K8s / 负载均衡可用。"""
-    return {"msg": "pong"} 
+@app.get("/", summary="API Root", tags=["通用"])
+def read_root():
+    return {"message": "欢迎使用智慧阅卷系统后端 API"} 

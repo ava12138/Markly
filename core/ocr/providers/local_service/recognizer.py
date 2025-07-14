@@ -20,3 +20,4 @@ class LocalRecognizer(BaseOCRRecognizer):
         
         # 委托给服务进行识别
         return self.service.recognize(image, prompt) 
+        

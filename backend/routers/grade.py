@@ -3,12 +3,14 @@ from __future__ import annotations
 from typing import List
 from fastapi import APIRouter, HTTPException
 
-from ..schemas import GradeRequest, GradeResponse, GradeItem
 from core.graders import perform_grade
-from core.db import upsert_grade_result
-from core.db.exam_repo import get_exam_paper
+from db import upsert_grade_result, get_exam_paper
+from backend.schemas import GradeResponse, GradeItem, GradeRequest
 
-router = APIRouter()
+router = APIRouter(
+    prefix="/grade",
+    tags=["智能评分"],
+)
 
 
 @router.post("/", response_model=GradeResponse, summary="批量阅卷")
@@ -34,7 +36,9 @@ async def grade_questions(req: GradeRequest):
     resp_items: List[GradeItem] = []
     for gr in grade_results:
         try:
-            upsert_grade_result(gr, user_id=req.user_id)
+            # 🔧 CRITICAL: 根据skip_history参数决定是否记录历史
+            user_id_for_history = None if req.skip_history else req.user_id
+            upsert_grade_result(gr, user_id=user_id_for_history)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"写入阅卷结果失败: {exc}")
         resp_items.append(GradeItem(question_id=gr.question_id, score=gr.score, grader_comment=gr.grader_comment))

@@ -8,8 +8,7 @@ from contextlib import contextmanager
 from typing import Generator, Optional
 from fastapi import Depends, HTTPException, status, Header
 
-from core.db.manager import DatabaseManager
-from core.db import DB_PATH, get_user_by_session
+from db import DatabaseManager, DB_PATH, get_user_by_session
 from schemas import User
 
 

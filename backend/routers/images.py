@@ -4,18 +4,40 @@ from __future__ import annotations
 图片路径与信息查询接口。
 """
 
-from typing import List
+from typing import List, Optional
+from fastapi import APIRouter, HTTPException, Query, Body
+from pydantic import BaseModel
+from db import exam_exists, list_images_by_exam, list_images_by_student
+from core.image_manager import ImageManager
+from backend.schemas import ImagesResponse, ImageInfo
 
-from fastapi import APIRouter, HTTPException, Query
-
-from core.db.exam_repo import exam_exists
-from core.db.image_repo import (
-    list_images_by_exam,
-    list_images_by_student,
+router = APIRouter(
+    prefix="/images",
+    tags=["图片"],
 )
-from ..schemas import ImageInfo, ImagesResponse
 
-router = APIRouter()
+class AssignImageRequest(BaseModel):
+    exam_id: str
+    student_id: int
+    question_id: int
+
+class ImagePathResponse(BaseModel):
+    path: Optional[str]
+
+@router.post("/assign-image", response_model=ImagePathResponse, summary="为指定题目分配图片路径")
+async def assign_image_to_question_endpoint(request: AssignImageRequest):
+    """
+    根据考试ID、学生ID和题目ID，获取分配给该题目的单个图片绝对路径。
+    """
+    try:
+        path = ImageManager.assign_image_to_question(
+            exam_id=request.exam_id,
+            student_id=request.student_id,
+            question_id=request.question_id
+        )
+        return ImagePathResponse(path=str(path) if path else None)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/{exam_id}", response_model=ImagesResponse, summary="列出指定考试的全部图片记录")
@@ -30,23 +52,4 @@ async def list_images_for_exam(exam_id: str) -> ImagesResponse:
 
     rows = list_images_by_exam(exam_id)
     images: List[ImageInfo] = [ImageInfo(**row) for row in rows]
-    return ImagesResponse(exam_id=exam_id, images=images)
-
-
-@router.get("/{exam_id}/{student_id}", response_model=ImagesResponse, summary="列出学生所有图片记录，可选 question_id 过滤")
-async def list_images_for_student(
-    exam_id: str,
-    student_id: int,
-    question_id: int | None = Query(None, description="可选，题目 ID 过滤"),
-) -> ImagesResponse:
-    """根据考试 ID 与学生 ID 返回图片列表，可选题号过滤。"""
-    if not exam_exists(exam_id):
-        raise HTTPException(status_code=404, detail=f"考试 {exam_id} 未找到")
-
-    # 一次取该学生全部图片，再按题号过滤（内存操作）
-    rows = list_images_by_student(exam_id, student_id)
-    if question_id is not None:
-        rows = [r for r in rows if r.get("question_id") == question_id]
-
-    images: List[ImageInfo] = [ImageInfo(**r) for r in rows]
-    return ImagesResponse(exam_id=exam_id, images=images) 
+    return ImagesResponse(exam_id=exam_id, images=images)  

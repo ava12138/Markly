@@ -8,11 +8,14 @@ from typing import List
 
 from fastapi import APIRouter, HTTPException
 
-from core.db.exam_repo import list_exam_papers, get_exam_paper, save_exam_paper
-from ..schemas import ExamInfo, ExamsResponse, ExamCreationRequest, MessageResponse
+from db import list_exam_papers, get_exam_paper, save_exam_paper
 from schemas import ExamPaper
+from backend.schemas import ExamInfo, ExamsResponse, ExamCreationRequest, MessageResponse
 
-router = APIRouter()
+router = APIRouter(
+    prefix="/exams",
+    tags=["试卷与考试"],
+)
 
 
 @router.post("/", response_model=MessageResponse, summary="创建或更新一份试卷")

@@ -5,7 +5,7 @@
 
 import streamlit as st
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from pathlib import Path
 import asyncio  # 新增: 支持并发任务运行
 from functools import partial  # 新增: 为异步任务构造器提供 partial
@@ -25,7 +25,7 @@ class SessionManager:
     初始化并缓存 ConfigManager，避免各页面重复实例化。"""
     
     @staticmethod
-    def initialize_base_session_state(project_root: "Path | None" = None):
+    def initialize_base_session_state(project_root: Optional[Path] = None):
         """
         初始化所有页面通用的 SessionState 字段。
 
@@ -63,6 +63,23 @@ class SessionManager:
             st.session_state.current_grader_mode = None
 
     @staticmethod
+    def get_available_modes() -> Dict[str, list[str]]:
+        """
+        获取可用的OCR和Grader模式，带会话缓存。
+        """
+        if 'available_modes' not in st.session_state:
+            try:
+                st.session_state.available_modes = api_client.get_available_modes()
+            except Exception as e:
+                logger.error(f"获取可用模式失败: {e}")
+                # 在API失败时提供一个安全的回退值
+                st.session_state.available_modes = {
+                    "ocr_modes": ["remote", "api", "local"],
+                    "grader_modes": ["remote", "api", "local"]
+                }
+        return st.session_state.available_modes
+
+    @staticmethod
     def load_student_id_map():
         """
         加载学生密号到ID的映射（可从API或本地加载，示例返回空字典）。
@@ -96,7 +113,16 @@ class SessionManager:
             st.session_state.selected_paper_id = None
         if 'grading_states' not in st.session_state:
             st.session_state.grading_states = {}
-
+        # 阅卷页面
+        if "selected_student" not in st.session_state:
+            st.session_state.selected_student = None
+        if "students_map" not in st.session_state:
+            st.session_state.students_map = {}
+        if "secret_code_map" not in st.session_state:
+            st.session_state.secret_code_map = {}
+        if "current_exam_id_for_students" not in st.session_state:
+            st.session_state.current_exam_id_for_students = None
+        
     @staticmethod
     def initialize_paper_input_page_state():
         """
@@ -123,6 +149,41 @@ class SessionManager:
                 st.session_state.user_list = api_client.list_users()
             except Exception:
                 st.session_state.user_list = []
+
+    @staticmethod
+    def initialize_dashboard_page_state():
+        """
+        初始化Dashboard页面专属字段，统一管理所有dashboard相关状态。
+        """
+        dashboard_keys = {
+            # 基础状态
+            'dashboard_refresh_counter': 0,
+            'dashboard_auto_refresh': False,
+            'dashboard_refresh_interval': 30,
+            'dashboard_selected_exam': None,
+            'dashboard_last_update': None,
+            'dashboard_stats_cache': None,
+            'dashboard_activity_cache': None,
+            
+            
+            # 批量操作模式选择
+            'dashboard_ocr_mode': None,
+            'dashboard_grader_mode': None,
+            
+            # 错误和状态消息
+            'dashboard_error_message': None,
+            'dashboard_success_message': None,
+            'dashboard_warning_message': None,
+            
+            # 活动和统计显示设置
+            'activity_limit': 20,
+            'stats_auto_refresh': True,
+            'detailed_view_enabled': False,
+        }
+        
+        for key, default_value in dashboard_keys.items():
+            if key not in st.session_state:
+                st.session_state[key] = default_value
 
     @staticmethod
     def get_student_info_cached(student_id: int) -> Dict[str, Any]:
@@ -414,3 +475,4 @@ class SessionManager:
             del st.session_state[key]
         
         logger.debug(f"Cleared {len(keys_to_delete)} session state keys for student {student_id_to_clear}.")
+    

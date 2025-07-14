@@ -7,9 +7,8 @@ import pandas as pd
 import logging
 from pathlib import Path
 import sys
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any
 from ui.base_components import BaseUIComponents
-from utils.config_manager import ConfigManager
 
 # --- 初始化与导入 ---
 # 添加项目根目录到Python路径

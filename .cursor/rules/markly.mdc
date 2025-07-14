@@ -191,10 +191,9 @@ core/
 
 **使用方法**:
 ```python
-# 正确：通过Repository访问数据
-from core.db.exam_repo import ExamRepository
-exam_repo = ExamRepository()
-exam = exam_repo.get_by_id(exam_id)
+# 正确：通过 core.db 统一接口访问数据
+from core.db import get_exam_paper
+exam = get_exam_paper(exam_id)
 
 # 前端调用（Pages/UI层）：通过API客户端
 from utils.api_client import api_client
@@ -363,17 +362,26 @@ def edit_exam_paper():
     # 执行业务逻辑
     
 # ✅ 正确的操作历史记录
-from core.db.grading_history_repo import GradingHistoryRepository
+from core.db import upsert_ocr_result, record_grading_operation
+from utils.auth_manager import auth_manager
 
-def update_ocr_result(student_id: int, question_id: int, old_text: str, new_text: str):
-    # 更新结果
-    result_repo.update_ocr_text(student_id, question_id, new_text)
-    
-    # 记录操作历史
+def update_ocr_result(exam_id: str, student_id: int, question_id: int, old_text: str, new_text: str):
     auth = auth_manager
-    history_repo = GradingHistoryRepository()
-    history_repo.record_operation(
-        user_id=auth.get_current_user_id(),
+    user_id = auth.get_current_user_id()
+
+    # 更新结果（同时也记录了操作者）
+    upsert_ocr_result(
+        exam_id=exam_id,
+        student_id=student_id,
+        question_id=question_id,
+        text=new_text,
+        user_id=user_id
+    )
+    
+    # 记录详细的操作历史
+    record_grading_operation(
+        exam_id=exam_id,
+        user_id=user_id,
         student_id=student_id,
         question_id=question_id,
         operation_type="ocr_edit",
@@ -448,6 +456,11 @@ image_data = f.read()
 
 ### ⚠️ 更新（2025-07）
 1. **统一 ConfigManager 初始化**：请勿在各页面手动实例化 `ConfigManager`，统一通过 `SessionManager.initialize_base_session_state(project_root)` 完成，并通过 `st.session_state.config_manager` 访问。
+2. **默认模型模式**：`SessionManager` 中预置 `current_ocr_mode/current_grader_mode = None` 占位；页面层在首次渲染时应按 `['remote', 'api', 'local']` 优先级为 OCR 模式赋默认值。
+3. **侧边栏/顶栏登出按钮**：使用 `AuthUIComponents.show_user_info_sidebar()/topbar()`；无需各页面自行绘制。
+
+遵循以上规范，确保代码的可维护性、可扩展性和系统稳定性。任何违反架构原则的修改都将被拒绝。 
+
 2. **默认模型模式**：`SessionManager` 中预置 `current_ocr_mode/current_grader_mode = None` 占位；页面层在首次渲染时应按 `['remote', 'api', 'local']` 优先级为 OCR 模式赋默认值。
 3. **侧边栏/顶栏登出按钮**：使用 `AuthUIComponents.show_user_info_sidebar()/topbar()`；无需各页面自行绘制。
 

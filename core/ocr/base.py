@@ -22,4 +22,4 @@ class BaseOCRRecognizer(ABC):
         Returns:
             str: 识别出的文本内容。
         """
-        pass 
+        pass    

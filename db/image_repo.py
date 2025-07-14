@@ -18,6 +18,7 @@ __all__ = [
     "list_images_by_student",
     "get_student_question_image",
     "insert_image_record",
+    "scan_and_insert_images",
 ]
 
 
@@ -77,7 +78,9 @@ def list_images_by_student(exam_id: str, student_id: int) -> List[Dict]:
 
 
 def get_student_question_image(exam_id: str, secret_code: str, question_id: int) -> str | None:
-    """根据考试ID、学生密号和题号获取图片路径
+    """
+    根据考试ID、学生密号和题号获取图片路径。
+    使用 JOIN 查询优化性能，一次性从数据库获取所有需要的信息。
     
     Args:
         exam_id: 考试ID
@@ -89,29 +92,31 @@ def get_student_question_image(exam_id: str, secret_code: str, question_id: int)
     """
     db = _get_db()
     
-    # 首先获取学生ID
-    student_row = db.conn.execute(
-        "SELECT id FROM students WHERE exam_id = ? AND secret_code = ?",
-        (exam_id, secret_code)
-    ).fetchone()
+    query = """
+        SELECT
+            e.img_root_path,
+            i.img_path
+        FROM
+            images AS i
+        JOIN
+            students AS s ON i.student_id = s.id
+        JOIN
+            exams AS e ON i.exam_id = e.exam_id
+        WHERE
+            i.exam_id = ? AND s.secret_code = ? AND i.question_id = ?
+    """
     
-    if not student_row:
-        db.close()
+    try:
+        row = db.conn.execute(query, (exam_id, secret_code, question_id)).fetchone()
+        
+        if row and row[0] and row[1]:
+            img_root_path = Path(row[0])
+            img_path = row[1]
+            return str(img_root_path / img_path)
+            
         return None
-    
-    student_id = student_row[0]
-    
-    # 获取该学生该题的图片路径
-    image_row = db.conn.execute(
-        "SELECT img_path FROM images WHERE exam_id = ? AND student_id = ? AND question_id = ?",
-        (exam_id, student_id, question_id)
-    ).fetchone()
-    
-    db.close()
-    
-    if image_row:
-        return image_row[0]
-    return None
+    finally:
+        db.close()
 
 
 def insert_image_record(
@@ -136,6 +141,88 @@ def insert_image_record(
         img_path=str(relative_path),
         question_id=question_id,
     )
+
+
+def scan_and_insert_images(exam_id: str, scan_root_path: Path) -> int:
+    """
+    扫描指定目录，解析文件名，并将图片信息批量入库。
+    
+    Args:
+        exam_id: 考试ID。
+        scan_root_path: 要扫描的图片根目录。
+        
+    Returns:
+        成功入库的图片数量。
+    """
+    logger.info(f"开始扫描并入库图片: exam_id='{exam_id}', path='{scan_root_path}'")
+    
+    # 正则表达式用于从文件名解析 密号 和 题号
+    # 0232011401_13.jpg -> 密号=0232011401, 题号=13
+    # 0232011401_0.jpg -> 密号=0232011401, info
+    # 0232011401_a.jpg -> 密号=0232011401, card_a
+    filename_pattern = re.compile(r"(\w+)_(\d+|[ac])\.(jpg|jpeg|png)$", re.IGNORECASE)
+    
+    image_paths = list(scan_root_path.rglob("*.jpg"))
+    image_paths.extend(list(scan_root_path.rglob("*.jpeg")))
+    image_paths.extend(list(scan_root_path.rglob("*.png")))
+    
+    if not image_paths:
+        logger.warning(f"在目录 '{scan_root_path}' 中未找到任何图片文件。")
+        return 0
+    
+    count = 0
+    db = _get_db()
+    with db.conn:
+        for img_path in image_paths:
+            match = filename_pattern.search(img_path.name)
+            if not match:
+                logger.debug(f"跳过不匹配的文件: {img_path.name}")
+                continue
+
+            secret_code, qid_str, _ = match.groups()
+            
+            # 获取目录层级
+            try:
+                relative_to_root = img_path.relative_to(scan_root_path)
+                level1_dir = relative_to_root.parts[0] if len(relative_to_root.parts) > 1 else ""
+                level2_dir = relative_to_root.parts[1] if len(relative_to_root.parts) > 2 else ""
+            except ValueError:
+                level1_dir, level2_dir = "", ""
+
+            # 获取学生ID
+            student_id = create_student_if_not_exists(db, exam_id, secret_code)
+
+            # 解析题号和图片类型
+            if qid_str.isdigit():
+                question_id = int(qid_str)
+                img_type = "info" if question_id == 0 else "answer"
+            elif qid_str == 'a':
+                question_id = None
+                img_type = "card_a"
+            elif qid_str == 'c':
+                question_id = None
+                img_type = "card_c"
+            else:
+                continue
+
+            # 插入数据库
+            _insert_image_record(
+                db=db,
+                exam_id=exam_id,
+                student_id=student_id,
+                img_type=img_type,
+                level1_dir=level1_dir,
+                level2_dir=level2_dir,
+                question_id=question_id,
+                img_path=str(img_path.relative_to(scan_root_path)),
+            )
+            count += 1
+            if count % 100 == 0:
+                logger.info(f"已处理 {count} 张图片...")
+
+    db.close()
+    logger.info(f"图片入库完成，共处理 {count} 张图片。")
+    return count
 
 
 # ==================== 内部辅助函数 ====================

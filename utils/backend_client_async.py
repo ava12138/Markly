@@ -6,11 +6,12 @@ FastAPI 后端的异步客户端，基于 httpx.AsyncClient。
 """
 
 import os
-import base64
 from typing import List, Dict, Any, Optional
 
 import httpx
 from dotenv import load_dotenv  # 新增: 读取 .env 文件
+
+from utils.image_utils import bytes_to_base64
 
 # 在读取环境变量前加载 .env
 load_dotenv(override=True)
@@ -69,7 +70,7 @@ async def async_ocr(
         "student_id": student_id,
         "question_id": question_id,
         "mode": mode,
-        "image_b64": base64.b64encode(img_bytes).decode(),
+        "image_b64": bytes_to_base64(img_bytes),
     }
     if question_type:
         data["question_type"] = question_type

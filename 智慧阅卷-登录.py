@@ -158,8 +158,8 @@ if auth_manager.is_authenticated():
         if st.button("登出", key="logout_main"):
             auth_manager.logout()
     
-    # 导航到主应用 - 默认智慧阅卷页面
-    st.switch_page("pages/1_智慧阅卷.py")
+    # 导航到主应用 - 默认数据面板页面
+    st.switch_page("pages/1_数据面板.py")
 
 else:
     # 用户未登录，显示登录界面

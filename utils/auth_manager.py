@@ -195,10 +195,6 @@ class AuthManager:
         if not AuthManager.is_authenticated():
             return False
         
-        # 如果已有用户信息，直接返回True，避免频繁API调用
-        if st.session_state.current_user:
-            return True
-        
         try:
             # 调用后端检查认证状态
             user_data = api_client.check_auth()

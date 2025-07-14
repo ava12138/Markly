@@ -2,9 +2,10 @@
 OCR识别器工厂
 根据指定的模式返回一个具体的OCR识别器实例。
 """
+import asyncio
 import logging
 import os
-from typing import  Optional
+from typing import  Optional, List
 from .base import BaseOCRRecognizer
 from PIL import Image
 from core.prompts import OcrPrompts
@@ -53,45 +54,7 @@ _DEFAULT_PROMPT = (
 __all__ = [
     "RECOGNIZER_MAP",
     "perform_ocr",
-] 
-
-def _get_recognizer(mode: str = "remote", **kwargs) -> BaseOCRRecognizer:
-    """
-    获取一个OCR识别器的实例（带缓存机制）。
-    优先使用SessionManager的session state缓存，确保跨页面模型复用。
-
-    Args:
-        mode (str): 识别器模式，例如 "remote" 或 "api"。默认为 "remote"。
-        **kwargs: 传递给识别器构造函数的额外参数。
-
-    Returns:
-        BaseOCRRecognizer: 一个具体的识别器实例。
-
-    Raises:
-        ValueError: 如果请求的模式不存在。
-    """
-    # 如果没有可用的识别器，自动回退到远程模式
-    if not RECOGNIZER_MAP:
-        logger.warning("本地无可用识别器，自动回退到远程模式")
-        try:
-            from .providers import FastAPIRemoteRecognizer
-            return FastAPIRemoteRecognizer(**kwargs)
-        except ImportError:
-            raise RuntimeError("无法导入任何OCR识别器，请检查环境配置")
-    
-    recognizer_class = RECOGNIZER_MAP.get(mode)
-    if not recognizer_class:
-        available_modes = list(RECOGNIZER_MAP.keys())
-        raise ValueError(f"未知的OCR识别器模式: '{mode}'. 可用模式: {available_modes}")
-    
-    # 优先使用SessionManager的缓存（确保跨页面持久化）
-    try:
-        from utils.session_manager import SessionManager
-        return SessionManager.get_cached_recognizer(mode, **kwargs)
-    except ImportError:
-        # 如果不在Streamlit环境中，直接创建实例
-        logger.warning("不在Streamlit环境中，直接创建识别器实例")
-        return recognizer_class(**kwargs)
+]
 
 def perform_ocr(
     image: Image.Image,
@@ -128,3 +91,36 @@ def perform_ocr(
         logger.error("OCR执行失败: %s", exc, exc_info=True)
         raise
 
+
+
+def _get_recognizer(mode: str = "remote", **kwargs) -> BaseOCRRecognizer:
+    """
+    获取一个OCR识别器的实例。
+    这个函数现在只负责创建实例，缓存逻辑由调用方处理。
+
+    Args:
+        mode (str): 识别器模式，例如 "remote" 或 "api"。默认为 "remote"。
+        **kwargs: 传递给识别器构造函数的额外参数。
+
+    Returns:
+        BaseOCRRecognizer: 一个具体的识别器实例。
+
+    Raises:
+        ValueError: 如果请求的模式不存在。
+    """
+    # 如果没有可用的识别器，自动回退到远程模式
+    if not RECOGNIZER_MAP:
+        logger.warning("本地无可用识别器，自动回退到远程模式")
+        try:
+            from .providers import FastAPIRemoteRecognizer
+            return FastAPIRemoteRecognizer(**kwargs)
+        except ImportError:
+            raise RuntimeError("无法导入任何OCR识别器，请检查环境配置")
+    
+    recognizer_class = RECOGNIZER_MAP.get(mode)
+    if not recognizer_class:
+        available_modes = list(RECOGNIZER_MAP.keys())
+        raise ValueError(f"未知的OCR识别器模式: '{mode}'. 可用模式: {available_modes}")
+    
+    # 直接创建并返回新实例
+    return recognizer_class(**kwargs)
