@@ -11,11 +11,8 @@ from schemas import ExamPaper
 
 
 class OCRRequest(BaseModel):
-    """OCR 请求的查询参数部分（除文件外）。"""
-
-    exam_id: str = Field(..., description="考试 ID")
-    student_id: int = Field(..., description="学生 ID")
-    question_id: int = Field(..., description="题目 ID")
+    """OCR 请求的完整数据模型"""
+    image_b64: str = Field(..., description="图片 Base64 字符串，不含 data 前缀")
     mode: str = Field("local", description="OCR 识别模式，默认 local")
     question_type: Optional[str] = Field(None, description="题目类型，可影响 prompt")
 
@@ -26,28 +23,56 @@ class OCRResponse(BaseModel):
 
 class AnswerItem(BaseModel):
     """单个题目的学生答案信息。"""
-
     question_id: int
     answer_text: str
 
 
 class GradeRequest(BaseModel):
-    exam_id: str
-    student_id: int
+    exam_id: Optional[str] = None
     answers: List[AnswerItem]
     mode: str = "local"
-    user_id: Optional[int] = None  # 操作用户ID，用于记录历史
-    skip_history: bool = False  # 🔧 NEW: 是否跳过历史记录
-
 
 class GradeItem(BaseModel):
     question_id: int
     score: float
     grader_comment: str
 
-
 class GradeResponse(BaseModel):
+    """评分结果响应"""
     results: List[GradeItem]
+
+class BatchGradeUngradedRequest(BaseModel):
+    """批量处理未评分数据的请求模型"""
+    exam_id: str
+    mode: str = "api"
+    user_id: Optional[int] = None  # 操作用户ID，用于记录历史
+
+
+class BatchGradeUngradedResponse(BaseModel):
+    """批量处理未评分数据的响应模型"""
+    total_processed: int = Field(..., description="总处理数量")
+    success_count: int = Field(..., description="成功处理数量")
+    failed_count: int = Field(..., description="失败处理数量")
+    results: List[GradeItem] = Field(..., description="评分结果列表")
+    errors: List[str] = Field(default=[], description="错误信息列表")
+
+
+class UpsertOcrRequest(BaseModel):
+    """用于保存OCR结果的请求体"""
+    exam_id: str
+    student_id: int
+    question_id: int
+    text: str
+    user_id: Optional[int] = None
+
+
+class UpsertGradeRequest(BaseModel):
+    """用于保存评分结果的请求体"""
+    exam_id: str
+    student_id: int
+    answers: List[GradeItem]
+    user_id: Optional[int] = None
+
 
 
 class QuestionResult(BaseModel):
@@ -105,12 +130,9 @@ class ImageInfo(BaseModel):
     id: int = Field(..., description="图片记录主键 ID")
     exam_id: str = Field(..., description="考试 ID")
     student_id: int = Field(..., description="学生 ID")
-    img_type: str = Field(..., description="图片类型，例如 answer/info/card_a")
-    level1_dir: str = Field(..., description="图片所在一级目录名称")
-    level2_dir: str = Field(..., description="图片所在二级目录名称")
     question_id: Optional[int] = Field(None, description="题号（若适用）")
-    img_path: str = Field(..., description="相对于 img_root_path 的图片路径")
-    secret_code: str = Field(..., description="学生密号")
+    question_type: Optional[str] = Field(None, description="题目类型")
+    full_path: str = Field(..., description="图片完整路径")
 
 
 class ImagesResponse(BaseModel):

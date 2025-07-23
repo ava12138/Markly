@@ -298,77 +298,198 @@ def clean_recognition_text_for_matching(text: str, question_id: int) -> str:
     """
     if not text:
         return ""
-    
     cleaned = text.strip()
-    
+    # 修正：去除如 14. 0 这样的题号前缀，点/顿号/句号都支持
+    cleaned = re.sub(r'^\^?\{?' + str(question_id) + r'\}?[\.、。]?\s*', '', cleaned)
     # 移除复杂的题目前缀格式，包括：
-    # - "二、填空题 13." 
-    # - "13. 题目内容"
-    # - "l13. 题目内容"
-    # - "(13) 题目内容"
-    # - "[13] 题目内容"
-    # - "13) 题目内容"
-    # - "13] 题目内容"
     question_patterns = [
-        # 匹配 "二、填空题 13." 这种格式
         rf"^[一二三四五六七八九十]+、[^0-9]*{question_id}[\.、。]\s*",
-        # 匹配 "13." 这种格式
         rf"^{question_id}[\.、。]\s*",
-        # 匹配 "l13." 这种格式（OCR可能误识别）
         rf"^l{question_id}[\.、。]\s*", 
-        # 匹配 "(13)" 这种格式
         rf"^\({question_id}\)\s*",
-        # 匹配 "[13]" 这种格式
         rf"^\[{question_id}\]\s*",
-        # 匹配 "13)" 这种格式
         rf"^{question_id}\)\s*",
-        # 匹配 "13]" 这种格式
         rf"^{question_id}\]\s*",
     ]
-    
     for pattern in question_patterns:
         cleaned = re.sub(pattern, "", cleaned, flags=re.IGNORECASE)
-    
-    # 移除LaTeX数学符号包围
-    cleaned = re.sub(r'\$+([^$]+)\$+', r'\1', cleaned)
-    cleaned = re.sub(r'\\?\(([^)]+)\\?\)', r'\1', cleaned)
-    cleaned = re.sub(r'\\?\[([^\]]+)\\?\]', r'\1', cleaned)
-    
+    # 只去除首尾的$符号，不破坏中间内容
+    if cleaned.startswith('$') and cleaned.endswith('$'):
+        cleaned = cleaned[1:-1]
+    # 只去除首尾的\(\)和\[\]包裹
+    cleaned = re.sub(r'^\\?\(([^)]*)\\?\)?$', r'\1', cleaned)
+    cleaned = re.sub(r'^\\?\[([^\]]*)\\?\]?$', r'\1', cleaned)
+    # 去除常见LaTeX空格命令（如 \quad、\qquad、\;、\,、\!、\:）
+    cleaned = re.sub(r'\\(quad|qquad|;|,|!|:)', '', cleaned)
     # 清理空白字符
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
-    
-    # 移除开头和结尾的非数字、字母、负号、加号字符
-    cleaned = re.sub(r'^[^\w\-+]+|[^\w\-+]+$', '', cleaned)
-    
     return cleaned
+
+def strip_leading_question_number(text: str) -> str:
+    """
+    去除识别内容前面的题号（如18.、18 .、18、解:等），返回正文内容。
+    """
+    pattern = r'^\s*\d+\s*[\.|、|,|，|。]?\s*(解|解:|答:|解答)?\s*'
+    return re.sub(pattern, '', text, count=1)
+
+
+def is_blank_answer(ans: str) -> bool:
+    """
+    判断答案是否为空，先去除题号后再判断。
+    """
+    if not ans or not ans.strip():
+        return True
+    s = strip_leading_question_number(ans.strip())
+    # 1. 仅有“解”、“解:”、“解答”、“答:”
+    if s in {"解", "解:", "解答", "答:"}:
+        return True
+    # 2. 仅有空格、标点
+    if re.fullmatch(r'[\s.,:;，。；：、]*', s):
+        return True
+    # 3. 仅有无效关键词
+    blank_phrases = {"无", "不会", "未答", "未作答", "空", "未填写"}
+    if s in blank_phrases:
+        return True
+    # 4. 仅有乱码（可根据实际情况扩展）
+    if len(s) <= 3 and not re.search(r'[\u4e00-\u9fa5a-zA-Z0-9]', s):
+        return True
+    return False
+
+def latex_frac_to_python_expr(expr_str: str) -> str:
+    """
+    将所有\frac{a}{b}x替换为((a)/(b))*x，支持连乘和多项式，并将1x、-1x、2y等替换为1*x、-1*x、2*y。
+    对于纯数字latex表达式不做处理。
+    """
+    import re
+    # 如果是纯数字，直接返回
+    if re.fullmatch(r'-?\d+(\.\d+)?', expr_str.strip()):
+        return expr_str.strip()
+    # 先处理\frac{a}{b}后跟变量或括号的情况
+    expr_str = re.sub(r'\\frac\{([^}]+)\}\{([^}]+)\}([a-zA-Z(])', r'((\1)/(\2))*\3', expr_str)
+    # 再处理单独的\frac{a}{b}
+    expr_str = re.sub(r'\\frac\{([^}]+)\}\{([^}]+)\}', r'((\1)/(\2))', expr_str)
+    # 替换^为**
+    expr_str = expr_str.replace('^', '**')
+    # 替换1x、-1x、2y等为1*x、-1*x、2*y
+    expr_str = re.sub(r'(?<![\w*])(-?\d+)\s*([a-zA-Z])', r'\1*\2', expr_str)
+    return expr_str
+
+def latex_to_sympy_expr(expr_str: str):
+    """
+    将LaTeX表达式转为python表达式后用sympy解析
+    """
+    from sympy import sympify
+    expr_str = latex_frac_to_python_expr(expr_str)
+    try:
+        return sympify(expr_str)
+    except Exception:
+        return None
+
+
+def to_slope_intercept(equation_str: str) -> str:
+    """
+    将一元一次方程（只含x和y，且关于y一次）转为 y=mx+b 形式。
+    仅支持形如 ax+by+c=0 或 ax+by=c 或 y=mx+b 等常见直线方程。
+    返回 y=mx+b 右侧表达式字符串，失败返回None。
+    """
+    try:
+        from sympy import symbols, Eq, solve, simplify
+        x, y = symbols('x y')
+        # 只保留等号两边
+        if '=' not in equation_str:
+            return None
+        left, right = equation_str.split('=', 1)
+        left = left.strip()
+        right = right.strip()
+        # 兼容等号两边末尾带标点的情况
+        left = left.rstrip('.,;:，。；：')
+        right = right.rstrip('.,;:，。；：')
+        # 构造等式
+        eq = Eq(
+            simplify(latex_frac_to_python_expr(left)),
+            simplify(latex_frac_to_python_expr(right))
+        )
+        # 尝试对y求解
+        sol = solve(eq, y)
+        if not sol:
+            return None
+        # 只支持唯一解
+        expr = sol[0]
+        # 返回 y=mx+b 右侧表达式
+        return str(simplify(expr))
+    except Exception:
+        return None
 
 def simple_answer_match(student_answer: str, standard_answer: str, question_id: int) -> bool:
     """
-    填空题简单答案匹配
+    填空题简单答案匹配，支持数学表达式等价判断和一元一次方程斜截式等价判断。
     """
     if not student_answer or not standard_answer:
         return False
-    
     # 清理学生答案
     cleaned_student = clean_recognition_text_for_matching(student_answer, question_id)
     # 标准化标准答案
     normalized_standard = standard_answer.strip()
     normalized_standard = re.sub(r'\$+([^$]+)\$+', r'\1', normalized_standard)
-    normalized_standard = re.sub(r'^[^\w\-+]+|[^\w]+$', '', normalized_standard)
-    print(f"cleaned_student: {cleaned_student}, normalized_standard: {normalized_standard}")
+    normalized_standard = normalized_standard.strip(' ,.;:!?。；，：！、')
     if not cleaned_student or not normalized_standard:
         return False
-    
-    # 字符串比较
+    # 1. 字符串比较
     if cleaned_student.lower() == normalized_standard.lower():
         return True
-    
-    # 数值比较
+    # 2. 数值比较
     try:
         student_num = float(cleaned_student.replace(' ', ''))
         standard_num = float(normalized_standard.replace(' ', ''))
         return abs(student_num - standard_num) < 1e-6
     except (ValueError, TypeError):
         pass
-    
+    if re.fullmatch(r'-?\d+(\.\d+)?', cleaned_student):
+        try:
+            student_num = float(cleaned_student)
+            standard_num = float(normalized_standard)
+            return abs(student_num - standard_num) < 1e-6
+        except Exception:
+            pass
+    # 2.5 一元一次方程斜截式等价判断
+    # 仅当两边都包含=号且含有y时才进行
+    if '=' in cleaned_student and '=' in normalized_standard and ('y' in cleaned_student and 'y' in normalized_standard):
+        student_slope = to_slope_intercept(cleaned_student)
+        standard_slope = to_slope_intercept(normalized_standard)
+        if student_slope is not None and standard_slope is not None:
+            try:
+                from sympy import simplify
+                if simplify(student_slope + '-(' + standard_slope + ')') == 0:
+                    return True
+            except Exception:
+                pass
+    # 3. 数学表达式等价判断
+    try:
+        from sympy import simplify
+        expr1 = latex_to_sympy_expr(cleaned_student)
+        expr2 = latex_to_sympy_expr(normalized_standard)
+        if expr1 is not None and expr2 is not None:
+            diff = simplify(expr1 - expr2)
+            if diff == 0:
+                return True
+        diff_r = None
+        if '=' in cleaned_student and '=' in normalized_standard:
+            left1, right1 = map(str.strip, cleaned_student.split('=', 1))
+            left2, right2 = map(str.strip, normalized_standard.split('=', 1))
+            expr1_r = latex_to_sympy_expr(right1)
+            expr2_r = latex_to_sympy_expr(right2)
+            if expr1_r is not None and expr2_r is not None:
+                diff_r = simplify(expr1_r - expr2_r)
+                if diff_r == 0:
+                    return True
+            expr1_l = latex_to_sympy_expr(left1)
+            expr2_l = latex_to_sympy_expr(left2)
+            if expr1_l is not None and expr2_l is not None:
+                diff_l = simplify(expr1_l - expr2_l)
+                if diff_l == 0 and diff_r == 0:
+                    return True
+                if simplify(expr1_l - expr2_r) == 0 and simplify(expr1_r - expr2_l) == 0:
+                    return True
+    except Exception as e:
+        pass
     return False

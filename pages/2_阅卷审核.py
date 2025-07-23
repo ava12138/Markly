@@ -107,16 +107,13 @@ def run_single_recognition(exam_paper: ExamPaper, student: Dict, question: Quest
             try:
                 text = api_client.ocr(
                     img_bytes,
-                    exam_id=exam_paper.id,
-                    student_id=student['id'],
-                    question_id=question.id,
                     mode=ocr_mode,
                     question_type=question.question_type,
                 )
                 
                 # 第一阶段保存：识别完成后立即保存到数据库
                 user_id = auth_manager.get_current_user_id() if auth_manager else None
-                api_client.patch_ocr_text(exam_paper.id, student['id'], question.id, text, user_id)
+                api_client.upsert_ocr_result(exam_paper.id, student['id'], question.id, text, user_id)
                 
                 # 更新session state
                 session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
@@ -139,29 +136,33 @@ def run_single_grading(exam_paper: ExamPaper, student: Dict, question: Question,
         try:
             # 获取答案文本
             session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
-            answer_text = st.session_state.get(session_key, "")
+            current_text = st.session_state.get(session_key, "")
+            user_id = auth_manager.get_current_user_id() if auth_manager else None
             
-            if not answer_text or not answer_text.strip():
+            if not current_text or not current_text.strip():
                 st.warning(f"题目 {question.id} 没有答案内容，请先进行识别")
                 return
-            
-            # 第二阶段保存：阅卷前先保存用户修正过的OCR内容到数据库
-            user_id = auth_manager.get_current_user_id() if auth_manager else None
-            api_client.patch_ocr_text(exam_paper.id, student['id'], question.id, answer_text, user_id)
-            logger.info(f"单题阅卷前保存修正内容: 学生{student['id']}, 题目{question.id}")
 
+            
             # 执行单题阅卷（后端 FastAPI）
             grade_items = api_client.grade(
                 exam_id=exam_paper.id,
-                student_id=student['id'],
-                answers=[{"question_id": question.id, "answer_text": answer_text}],
+                answers=[{"question_id": question.id, "answer_text": current_text}],
                 mode=grader_mode,
-                user_id=user_id,
             )
             # grade_items 返回列表，此处只有 1 条
             grade_item = grade_items[0]
 
-            # 更新session state（数据库已由后端写入）
+            # 更新session state和数据库
+            api_client.record_grade(
+                exam_id=exam_paper.id,
+                student_id=student['id'],
+                question_id=question.id,
+                score=grade_item["score"],
+                grader_comment=grade_item.get("grader_comment"),
+                user_id=user_id,
+            )
+            api_client.update_student_total_score(exam_paper.id, student['id'])
             st.session_state[SessionManager.get_score_key(student['id'], question.id)] = grade_item["score"]
             st.session_state[SessionManager.get_comment_key(student['id'], question.id)] = grade_item["grader_comment"]
             
@@ -230,15 +231,12 @@ def run_recognition_with_ui(exam_paper: ExamPaper, student: Dict, ocr_mode: str)
 
             text = api_client.ocr(
                 img_bytes,
-                exam_id=exam_paper.id,
-                student_id=student['id'],
-                question_id=question.id,
                 mode=ocr_mode,
                 question_type=question.question_type,
             )
             # 顺序识别完毕
             user_id = auth_manager.get_current_user_id() if auth_manager else None
-            api_client.patch_ocr_text(exam_paper.id, student['id'], question.id, text, user_id)
+            api_client.record_ocr(exam_paper.id, student['id'], question.id, text, user_id)
         except Exception as e:
             logger.error(f"处理图片 {image_path} OCR 任务出错: {e}", exc_info=True)
             st.error(f"处理图片 {image_path} 时发生错误。")
@@ -270,7 +268,7 @@ def run_grading_with_ui(exam_paper: ExamPaper, grader_mode: str):
                 session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
                 modified_text = st.session_state.get(session_key, "")
                 if modified_text:
-                    api_client.patch_ocr_text(exam_paper.id, student['id'], question.id, modified_text, user_id)
+                    api_client.record_ocr(exam_paper.id, student['id'], question.id, modified_text, user_id)
                     logger.info(f"保存修正后的OCR内容: 学生{student['id']}, 题目{question.id}")
 
             answers_payload = [
@@ -283,9 +281,17 @@ def run_grading_with_ui(exam_paper: ExamPaper, grader_mode: str):
                 answers=answers_payload,
                 mode=grader_mode,
                 user_id=user_id,
-            )            
-            # 保存评分结果到数据库和会话状态
+            )
+            # 保存评分结果到会话状态和数据库
             for gr in grade_items:
+                api_client.record_grade(
+                    exam_id=exam_paper.id,
+                    student_id=student['id'],
+                    question_id=gr["question_id"],
+                    score=gr["score"],
+                    grader_comment=gr.get("grader_comment"),
+                    user_id=user_id,
+                )
                 st.session_state[SessionManager.get_score_key(student['id'], gr["question_id"])] = gr["score"]
                 st.session_state[SessionManager.get_comment_key(student['id'], gr["question_id"])] = gr["grader_comment"]
             

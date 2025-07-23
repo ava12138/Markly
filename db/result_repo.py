@@ -7,17 +7,15 @@ from typing import List, Optional
 
 from .manager import DatabaseManager
 from . import DB_PATH
-from .student_repo import update_student_total_score
 from schemas import GradeResult, OcrResult
 
 __all__ = [
     "upsert_ocr_result",
     "upsert_grade_result",
-    "calculate_and_update_student_total_score",
     "get_average_score_for_question",
-    "get_ocr_results_for_student",
-    "get_grade_result",
     "get_result",
+    "get_result_for_student",
+    "get_ungraded_results",
     "get_results_with_user_info",
     "get_student_completion_status",
 ]
@@ -26,56 +24,6 @@ logger = logging.getLogger(__name__)
 
 
 # ==================== Backend API 客户端相关 ====================
-
-def get_grade_result(exam_id: str, student_id: int, question_id: int) -> Optional[GradeResult]:
-    """获取单个题目的阅卷结果。"""
-    logger.debug(f"开始获取阅卷结果: E{exam_id}-S{student_id}-Q{question_id}")
-    sql = "SELECT score, grader_comment FROM results WHERE exam_id = ? AND student_id = ? AND question_id = ?;"
-    db = _get_db()
-    row = db.conn.execute(sql, (exam_id, student_id, question_id)).fetchone()
-    db.close()
-    if row and row[0] is not None:
-        logger.info(f"成功获取到阅卷结果: E{exam_id}-S{student_id}-Q{question_id}")
-        return GradeResult(
-            exam_id=exam_id,
-            student_id=student_id,
-            question_id=question_id,
-            score=row[0],
-            grader_comment=row[1]
-        )
-    logger.debug(f"未找到或无有效分数的阅卷结果: E{exam_id}-S{student_id}-Q{question_id}")
-    return None
-
-
-def get_ocr_results_for_student(exam_id: str, student_id: int) -> List[OcrResult]:
-    """
-    获取指定学生在某场考试中的所有OCR识别结果。
-    
-    Args:
-        exam_id: 考试ID。
-        student_id: 学生ID。
-        
-    Returns:
-        包含OcrResult对象的列表。
-    """
-    logger.debug(f"开始获取学生OCR结果: E{exam_id}-S{student_id}")
-    sql = "SELECT question_id, recognized_text FROM results WHERE exam_id = ? AND student_id = ? AND recognized_text IS NOT NULL;"
-    db = _get_db()
-    rows = db.conn.execute(sql, (exam_id, student_id)).fetchall()
-    db.close()
-    
-    results = []
-    for row in rows:
-        results.append(OcrResult(
-            exam_id=exam_id,
-            student_id=student_id,
-            question_id=row[0],
-            recognized_text=row[1]
-        ))
-    
-    logger.debug(f"成功获取到 {len(results)} 条OCR结果")
-    return results
-
 
 def get_result(exam_id: str, student_id: int, question_id: int) -> Optional[dict]:
     """
@@ -120,6 +68,46 @@ def get_result(exam_id: str, student_id: int, question_id: int) -> Optional[dict
     finally:
         db.close()
 
+def get_result_for_student(exam_id: str, student_id: int) -> Optional[list]:
+    """
+    获取学生所有题目结果的完整信息列表。
+    
+    Args:
+        exam_id: 考试ID
+        student_id: 学生ID
+        
+    Returns:
+        包含完整结果信息的字典列表，如果不存在返回None
+    """
+    logger.debug(f"获取结果记录: E{exam_id}-S{student_id}")
+    sql = """
+    SELECT question_id, recognized_text, score, grader_comment, created_by, updated_by, created_at, updated_at
+    FROM results 
+    WHERE exam_id = ? AND student_id = ?
+    """
+    db = _get_db()
+    try:
+        rows = db.conn.execute(sql, (exam_id, student_id)).fetchall()
+        if rows:
+            return [
+                {
+                    "question_id": row[0],
+                    "recognized_text": row[1],
+                    "score": row[2],
+                    "grader_comment": row[3],
+                    "created_by": row[4],
+                    "updated_by": row[5],
+                    "created_at": row[6],
+                    "updated_at": row[7]
+                }
+                for row in rows
+            ]
+        return None
+    except Exception as e:
+        logger.error(f"获取结果记录失败: E{exam_id}-S{student_id}, 错误: {e}", exc_info=True)
+        return None
+    finally:
+        db.close()
 
 def get_results_with_user_info(exam_id: str, student_id: int = None) -> List[dict]:
     """
@@ -293,40 +281,6 @@ def upsert_grade_result(result: GradeResult, user_id: int = None) -> None:
     db.close()
 
 
-def calculate_and_update_student_total_score(exam_id: str, student_id: int) -> float:
-    """
-    计算并更新学生在指定考试中的总分。
-
-    Args:
-        exam_id: 考试ID。
-        student_id: 学生ID。
-
-    Returns:
-        float: 计算出的总分。
-    """
-    logger.debug(f"计算学生总分: E{exam_id}-S{student_id}")
-
-    db = _get_db()
-    try:
-        cursor = db.conn.cursor()
-        cursor.execute(
-            "SELECT SUM(score) FROM results WHERE exam_id = ? AND student_id = ? AND score IS NOT NULL",
-            (exam_id, student_id),
-        )
-        result = cursor.fetchone()
-        total_score = float(result[0]) if result and result[0] is not None else 0.0
-
-        # 更新学生总分
-        update_student_total_score(exam_id, student_id, total_score)
-
-        logger.debug(f"学生总分已更新: E{exam_id}-S{student_id}, 总分: {total_score}")
-        return total_score
-    except Exception as e:
-        logger.error(f"计算学生总分时出错: E{exam_id}-S{student_id}, 错误: {e}", exc_info=True)
-        return 0.0
-    finally:
-        db.close()
-
 def get_student_completion_status(exam_id: str, student_id: int) -> dict:
     """
     获取单个学生的完成状态统计。
@@ -382,6 +336,51 @@ def get_student_completion_status(exam_id: str, student_id: int) -> dict:
             "ocr_rate": 0,
             "grading_rate": 0
         }
+    finally:
+        db.close()
+
+def get_ungraded_results(exam_id: str) -> List[dict]:
+    """
+    查询指定考试下，results表中未评分（score和grader_comment均为空或NULL）的题目。
+    
+    Args:
+        exam_id: 考试ID。
+    
+    Returns:
+        字典列表，每个字典包含 student_id, question_id, question_type, recognized_text。
+    """
+    logger.debug(f"查询未评分结果: exam_id={exam_id}")
+    db = _get_db()
+    try:
+        query = """
+            SELECT 
+                r.student_id,
+                r.question_id,
+                q.question_type,
+                r.recognized_text
+            FROM results r
+            JOIN questions q ON r.exam_id = q.exam_id AND r.question_id = q.question_id
+            WHERE r.exam_id = ?
+              AND (r.score IS NULL)
+              AND (r.grader_comment IS NULL OR r.grader_comment = '')
+            ORDER BY r.student_id, r.question_id
+        """
+        cursor = db.conn.cursor()
+        cursor.execute(query, (exam_id,))
+        rows = cursor.fetchall()
+        results = []
+        for row in rows:
+            results.append({
+                "student_id": row[0],
+                "question_id": row[1],
+                "question_type": row[2],
+                "recognized_text": row[3],
+            })
+        logger.debug(f"查询到 {len(results)} 条未评分记录")
+        return results
+    except Exception as e:
+        logger.error(f"查询未评分结果时出错: {e}", exc_info=True)
+        return []
     finally:
         db.close()
 

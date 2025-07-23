@@ -14,6 +14,8 @@ __all__ = [
     "get_exam_detailed_stats",
     "get_grading_completion_stats",
     "get_ocr_completion_stats",
+    "get_grading_status_stats",
+    "get_students_by_score_range"
 ]
 
 logger = logging.getLogger(__name__)
@@ -265,6 +267,132 @@ def get_ocr_completion_stats() -> List[Dict[str, Any]]:
     except Exception as e:
         logger.error(f"获取OCR完成情况统计失败: {e}", exc_info=True)
         return []
+    finally:
+        db.close()
+
+
+def get_grading_status_stats(exam_id: str) -> Dict[str, Any]:
+    """
+    获取指定试卷的原始分数数据，不做任何统计。
+    只返回：考试基本信息、学生总数、所有学生的student_id/secret_code/总分、每个学生的各题得分、所有题目的得分列表。
+    """
+    logger.debug(f"开始获取试卷{exam_id}的原始分数数据")
+    db = _get_db()
+    try:
+        # 基础信息
+        exam_info = db.conn.execute(
+            "SELECT name, total_score FROM exams WHERE exam_id = ?",
+            (exam_id,)
+        ).fetchone()
+        if not exam_info:
+            logger.warning(f"试卷{exam_id}不存在")
+            return {}
+        exam_name, total_score = exam_info
+        # 学生总数
+        student_count = db.conn.execute(
+            "SELECT COUNT(*) FROM students WHERE exam_id = ?",
+            (exam_id,)
+        ).fetchone()[0]
+        # 查询所有学生id、密号
+        students_raw = db.conn.execute(
+            "SELECT id, secret_code FROM students WHERE exam_id = ?",
+            (exam_id,)
+        ).fetchall()
+        students = []
+        for sid, secret_code in students_raw:
+            # 查询该学生所有题目的得分
+            scores = db.conn.execute(
+                "SELECT question_id, score FROM results WHERE exam_id = ? AND student_id = ?",
+                (exam_id, sid)
+            ).fetchall()
+            score_dict = {q: s for q, s in scores if s is not None}
+            total_score_student = sum(score_dict.values()) if score_dict else 0
+            students.append({
+                "student_id": sid,
+                "secret_code": secret_code,
+                "total_score": total_score_student,
+                "scores": score_dict
+            })
+        # 查询所有题目id
+        question_ids = db.conn.execute(
+            "SELECT question_id FROM questions WHERE exam_id = ?",
+            (exam_id,)
+        ).fetchall()
+        questions = []
+        for (qid,) in question_ids:
+            # 查询该题所有学生得分
+            q_scores = db.conn.execute(
+                "SELECT score FROM results WHERE exam_id = ? AND question_id = ? AND score IS NOT NULL",
+                (exam_id, qid)
+            ).fetchall()
+            questions.append({
+                "question_id": qid,
+                "scores": [row[0] for row in q_scores]
+            })
+        return {
+            "exam_id": exam_id,
+            "exam_name": exam_name,
+            "total_score": total_score,
+            "student_count": student_count,
+            "students": students,
+            "questions": questions
+        }
+    except Exception as e:
+        logger.error(f"获取试卷{exam_id}原始分数数据失败: {e}", exc_info=True)
+        return {}
+    finally:
+        db.close()
+
+
+def get_students_by_score_range(exam_id: str, min_score: float, max_score: float, offset: int = 0, limit: int = 20) -> dict:
+    """
+    查询指定考试、分数区间内的学生密号和总分，支持分页。
+    Args:
+        exam_id: 试卷ID
+        min_score: 区间下限
+        max_score: 区间上限
+        offset: 分页偏移量
+        limit: 每页数量
+    Returns:
+        dict: {"total": 总人数, "students": [{"secret_code":..., "total_score":...}, ...]}
+    """
+    db = _get_db()
+    try:
+        # 查询总人数
+        total = db.conn.execute(
+            """
+            SELECT COUNT(*) FROM (
+                SELECT student_id, SUM(score) as total_score
+                FROM results
+                WHERE exam_id = ? AND score IS NOT NULL
+                GROUP BY student_id
+                HAVING total_score >= ? AND total_score <= ?
+            )
+            """,
+            (exam_id, min_score, max_score)
+        ).fetchone()[0]
+        # 查询当前页学生
+        rows = db.conn.execute(
+            """
+            SELECT s.secret_code, r.total_score
+            FROM students s
+            JOIN (
+                SELECT student_id, SUM(score) as total_score
+                FROM results
+                WHERE exam_id = ? AND score IS NOT NULL
+                GROUP BY student_id
+                HAVING total_score >= ? AND total_score <= ?
+            ) r ON s.id = r.student_id
+            ORDER BY r.total_score DESC
+            LIMIT ? OFFSET ?
+            """,
+            (exam_id, min_score, max_score, limit, offset)
+        ).fetchall()
+        students = [{"secret_code": row[0], "total_score": round(row[1], 2)} for row in rows]
+        return {"total": total, "students": students}
+    except Exception as e:
+        logger.error(f"获取分数区间学生失败: {e}", exc_info=True)
+        return {"total": 0, "students": []}
     finally:
         db.close()
 

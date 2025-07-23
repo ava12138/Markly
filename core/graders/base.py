@@ -11,8 +11,14 @@ class BaseGrader(ABC):
     所有具体的阅卷器都应继承此类并实现其方法。
     """
 
+class BaseGrader(ABC):
+    """
+    智能阅卷器的抽象基类 (Abstract Base Class)。
+    所有具体的阅卷器都应继承此类并实现其方法。
+    """
+
     @abstractmethod
-    def grade_batch(
+    def grade_single(
         self, 
         questions: List[Question], 
         student_answers: List[str],

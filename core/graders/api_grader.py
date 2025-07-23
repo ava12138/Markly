@@ -5,14 +5,18 @@ from typing import List, Dict, Any, Tuple
 from openai import OpenAI
 from dotenv import load_dotenv
 import re
-from utils.text_processor import extract_json_from_string, simple_answer_match
+from utils.text_processor import extract_json_from_string, simple_answer_match, strip_leading_question_number, is_blank_answer, clean_recognition_text_for_matching
 from schemas import Question
-from .base import BaseGrader
-from ..prompts import GraderPrompts
+from core.graders.base import BaseGrader
+from core.prompts import GraderPrompts
+import threading
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# 全局中断标志
+GRADING_INTERRUPTED = threading.Event()
 
 class APIGrader(BaseGrader):
     """
@@ -33,7 +37,7 @@ class APIGrader(BaseGrader):
         self.client = OpenAI(api_key=api_key, base_url=base_url)
         logger.info(f"API阅卷器初始化完成，使用模型: {self.model_name} at {base_url}")
 
-    def grade_batch(self, questions: List[Question], student_answers: List[str], on_progress=None) -> List[Tuple[int, float, str]]:
+    def grade_single(self, questions: List[Question], student_answers: List[str], on_progress=None) -> List[Tuple[int, float, str]]:
         """
         目前API阅卷器逐一处理每道题。
         未来可优化为真正的批量请求（如果API支持）。
@@ -49,11 +53,14 @@ class APIGrader(BaseGrader):
                     # 填空题：使用正则匹配
                     score, rationale = self._grade_fill_blank(question, st_answer)
                 else:
-                    # 其他题型：使用大模型API
-                    prompt = self._build_prompt(question, st_answer)
-                    temperature = 0.2 if question.question_type == 'subjective' else 0.0
-                    response_json = self._call_api(prompt, temperature)
-                    score, rationale = self._parse_response(response_json, question.score)
+                    # 新增：先判断空答案
+                    if is_blank_answer(st_answer):
+                        score, rationale = 0.0, "学生未作答或答案为空"
+                    else:
+                        prompt = self._build_prompt(question, st_answer)
+                        temperature = 0.2 if question.question_type == 'subjective' else 0.0
+                        response_json = self._call_api(prompt, temperature)
+                        score, rationale = self._parse_response(response_json, question.score)
                 
                 results.append((question.id, score, rationale))
             except Exception as e:
@@ -65,6 +72,61 @@ class APIGrader(BaseGrader):
                 progress_percentage = (i + 1) / total_questions
                 on_progress(progress_percentage, f"已完成 {i+1}/{total_questions} 题")
                 
+        return results
+
+    def grade_batch_concurrent(self, questions: List[Question], student_answers: List[str], on_progress=None) -> List[Tuple[int, float, str]]:
+        """
+        并发批量评分接口。对于同一题号的多个学生答案，自动使用多线程并发调用大模型API，极大提升批量阅卷效率。
+        保证结果顺序与输入一致，异常自动捕获并返回0分。
+
+        Args:
+            questions: 题目对象列表（通常为同一题号的重复对象）
+            student_answers: 学生答案列表
+            on_progress: 进度回调（可选）
+        Returns:
+            List[Tuple[question_id, score, rationale]]
+        """
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        import os
+        total_questions = len(questions)
+        concurrency = int(os.getenv("GRADE_CONCURRENCY", 8))
+        results = [None] * total_questions  # 预分配，保证顺序
+
+        def score_one(idx: int, question: Question, st_answer: str):
+            if GRADING_INTERRUPTED.is_set():
+                logger.warning("阅卷任务被中断，提前退出。")
+                return (idx, (question.id, 0.0, "任务被中断"))
+            try:
+                logger.info(f"[并发] 正在阅卷题目 {question.id} ({idx+1}/{total_questions})...")
+                if question.question_type == "fill_blank":
+                    score, rationale = self._grade_fill_blank(question, st_answer)
+                else:
+                    if is_blank_answer(st_answer):
+                        score, rationale = 0.0, "学生未作答或答案为空"
+                        logger.info(f"分数{score}，理由{rationale}，学生答案{st_answer}为空。")
+                    else:
+                        prompt = self._build_prompt(question, st_answer)
+                        temperature = 0.2 if question.question_type == 'subjective' else 0.0
+                        response_json = self._call_api(prompt, temperature)
+                        score, rationale = self._parse_response(response_json, question.score)
+                return (idx, (question.id, score, rationale))
+            except Exception as e:
+                logger.error(f"[并发] 为题目 {question.id} 阅卷失败: {e}", exc_info=True)
+                return (idx, (question.id, 0.0, f"阅卷失败: {e}"))
+
+        with ThreadPoolExecutor(max_workers=concurrency) as executor:
+            future_to_idx = {
+                executor.submit(score_one, i, q, a): i
+                for i, (q, a) in enumerate(zip(questions, student_answers))
+            }
+            finished = 0
+            for future in as_completed(future_to_idx):
+                idx, result = future.result()
+                results[idx] = result
+                finished += 1
+                if on_progress:
+                    on_progress(finished / total_questions, f"已完成 {finished}/{total_questions} 题")
+
         return results
 
     def _call_api(self, prompt: str, temperature: float) -> Dict[str, Any]:
@@ -136,7 +198,10 @@ class APIGrader(BaseGrader):
             logger.warning(f"题目 {question.id} 没有标准答案，无法进行正则匹配评分")
             return 0.0, "题目缺少标准答案，无法评分"
         
-        # 使用正则匹配
+        # 先清理学生答案，保证rationale展示的是干净内容
+        cleaned_answer = clean_recognition_text_for_matching(student_answer, question.id)
+        
+        # 使用正则匹配（simple_answer_match内部也会再清理一次，但rationale展示用cleaned_answer）
         is_match = simple_answer_match(
             student_answer=student_answer,
             standard_answer=question.standard_answer,
@@ -145,11 +210,11 @@ class APIGrader(BaseGrader):
         
         if is_match:
             score = question.score
-            rationale = f"[正则] 答案正确。学生答案与标准答案相符。"
+            rationale = f"[正则] 答案正确。学生答案{cleaned_answer}与标准答案相符。"
         else:
             score = 0.0
-            rationale = f"[正则] 答案错误。学生答案与标准答案不相符。"
-        
+            rationale = f"[正则] 答案错误。学生答案{cleaned_answer}与标准答案不相符。"
+        logger.info(f"分数{score}，理由{rationale}")
         return score, rationale
 
     def _build_prompt(self, question: Question, student_answer: str) -> str:

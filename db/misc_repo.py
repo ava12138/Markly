@@ -12,6 +12,7 @@ __all__ = [
     "deduplicate_images_for_exam",
     "clear_exam_results",
     "clear_exam_data",
+    "clear_mismatched_question_results",
     "reset_table",
 ]
 
@@ -165,6 +166,112 @@ def clear_exam_data(exam_id: str):
     except Exception as e:
         logger.error(f"清除考试 '{exam_id}' 数据时发生错误: {e}", exc_info=True)
         raise
+    finally:
+        db.close()
+
+def clear_mismatched_question_results(exam_id: str = None) -> int:
+    """
+    删除 results 表中 recognized_text 字段包含任务ID不匹配内容的数据。
+    这些数据通常包含"题目"、"题号"、"不匹配"、"mismatch"等关键词。
+    
+    Args:
+        exam_id (str, optional): 指定考试ID，如果为None则清理所有考试的数据。
+    
+    Returns:
+        int: 被删除的记录数量。
+    """
+    db = _get_db()
+    
+    # 定义可能包含任务ID不匹配信息的关键词
+    mismatch_keywords = [
+        "题目", "题号", "不匹配", "mismatch", "题目ID", "题号不匹配",
+        "question", "id", "mismatch", "不匹配", "错误", "error"
+    ]
+    
+    # 构建查询条件
+    conditions = []
+    params = []
+    
+    for keyword in mismatch_keywords:
+        conditions.append("recognized_text LIKE ?")
+        params.append(f"%{keyword}%")
+    
+    where_clause = " OR ".join(conditions)
+    
+    if exam_id:
+        where_clause = f"({where_clause}) AND exam_id = ?"
+        params.append(exam_id)
+    
+    query = f"""
+        DELETE FROM results 
+        WHERE {where_clause}
+    """
+    
+    try:
+        with db.conn:
+            logger.warning(f"正在清理任务ID不匹配的识别结果...")
+            if exam_id:
+                logger.warning(f"考试ID: {exam_id}")
+            
+            # 先查询要删除的记录数量
+            count_query = f"SELECT COUNT(*) FROM results WHERE {where_clause}"
+            cursor = db.conn.execute(count_query, params)
+            count = cursor.fetchone()[0]
+            
+            if count == 0:
+                logger.info("没有找到需要清理的任务ID不匹配数据。")
+                return 0
+            
+            logger.warning(f"找到 {count} 条任务ID不匹配的记录，即将删除...")
+            
+            # 执行删除操作
+            cursor = db.conn.execute(query, params)
+            deleted_count = cursor.rowcount
+            
+            logger.info(f"成功删除 {deleted_count} 条任务ID不匹配的识别结果。")
+            return deleted_count
+            
+    except Exception as e:
+        logger.error(f"清理任务ID不匹配数据时发生错误: {e}", exc_info=True)
+        return 0
+    finally:
+        db.close()
+
+def clear_scores_and_comments(exam_id: str, score: float = None, question_id: int = None, student_id: int = None) -> int:
+    """
+    批量清理 results 表中的 score 和 grader_comment 字段。
+    支持按分数、题号、学生过滤，默认全部清理。
+    Args:
+        exam_id (str): 必须，考试ID。
+        score (float, optional): 仅清理指定分数的记录。
+        question_id (int, optional): 仅清理指定题号的记录。
+        student_id (int, optional): 仅清理指定学生的记录。
+    Returns:
+        int: 受影响的记录数。
+    """
+    db = _get_db()
+    where_clauses = ["exam_id = ?"]
+    params = [exam_id]
+    if score is not None:
+        where_clauses.append("score = ?")
+        params.append(score)
+    if question_id is not None:
+        where_clauses.append("question_id = ?")
+        params.append(question_id)
+    if student_id is not None:
+        where_clauses.append("student_id = ?")
+        params.append(student_id)
+    where_sql = " AND ".join(where_clauses)
+    sql = f"UPDATE results SET score = NULL, grader_comment = NULL WHERE {where_sql}"
+    try:
+        with db.conn:
+            cursor = db.conn.execute(sql, params)
+            affected = cursor.rowcount
+            logger.info(f"清理 results 表: exam_id={exam_id}, score={score}, question_id={question_id}, student_id={student_id}，受影响记录数: {affected}")
+            return affected
+    except Exception as e:
+        logger.error(f"清理 results 表 score/grader_comment 失败: {e}", exc_info=True)
+        return 0
     finally:
         db.close()
 

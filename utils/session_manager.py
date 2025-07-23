@@ -207,6 +207,38 @@ class SessionManager:
         return st.session_state.student_cache[student_id]
 
     @staticmethod
+    def get_exam_name(exam_id: str) -> str:
+        """
+        获取考试名称，优先使用会话缓存。
+        如果缓存中没有，则通过API获取并存入缓存。
+        """
+        if 'exam_cache' not in st.session_state:
+            st.session_state.exam_cache = {}
+            
+        if exam_id not in st.session_state.exam_cache:
+            try:
+                logger.debug(f"缓存未命中，正在通过API获取考试 {exam_id} 的信息...")
+                info = api_client.get_exam_info(exam_id)
+                st.session_state.exam_cache[exam_id] = info
+            except Exception as e:
+                logger.error(f"通过API获取考试 {exam_id} 信息失败: {e}", exc_info=True)
+                # 缓存失败结果，避免在同一会话中反复尝试失败的API调用
+                st.session_state.exam_cache[exam_id] = {
+                    "name": f"加载失败 (ID: {exam_id})",
+                    "error": str(e)
+                }
+        return st.session_state.exam_cache[exam_id].get("name", exam_id)
+
+    @staticmethod
+    def get_student_code(student_id: int) -> str:
+        """
+        获取学生密号，优先使用会话缓存。
+        如果缓存中没有，则通过API获取并存入缓存。
+        """
+        student_info = SessionManager.get_student_info_cached(student_id)
+        return student_info.get("secret_code", str(student_id))
+
+    @staticmethod
     def get_question_state(question_id: int) -> Dict[str, Any]:
         """获取与特定问题ID关联的状态字典"""
         if 'grading_states' not in st.session_state:
@@ -431,7 +463,6 @@ class SessionManager:
         except Exception as e:
             logger.error(f"获取学生 {student_id} 结果失败: {e}")
             return
-
         for item in results:
             qid = item["question_id"]
 

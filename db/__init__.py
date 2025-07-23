@@ -36,16 +36,16 @@ from .image_repo import (
     get_student_question_image,
     insert_image_record,
     scan_and_insert_images,
+    get_unrecognized_images,
 )
 from .result_repo import (
     upsert_ocr_result,
     upsert_grade_result,
-    calculate_and_update_student_total_score,
     get_average_score_for_question,
-    get_ocr_results_for_student,
-    get_grade_result,
     get_result,
+    get_result_for_student,
     get_student_completion_status,
+    get_ungraded_results,
 )
 from .student_repo import (
     create_student_if_not_exists,
@@ -56,12 +56,15 @@ from .student_repo import (
     get_student_total_score,
     count_students_per_exam,
     get_average_total_score_for_exam,
+    calculate_and_update_student_total_score,
+    batch_update_students_total_score,
 )
 from .misc_repo import (
     initialize_database,
     clear_exam_data,
     get_database_stats,
     deduplicate_images_for_exam,
+    clear_mismatched_question_results,
     reset_table,
     clear_exam_results,
 )
@@ -98,6 +101,8 @@ from .stats_repo import (
     get_exam_detailed_stats,
     get_grading_completion_stats,
     get_ocr_completion_stats,
+    get_grading_status_stats,
+    get_students_by_score_range,
 )
 
 # --- 统一导出所有公共 API ---
@@ -125,24 +130,24 @@ __all__ = [
     "get_student_total_score",
     "count_students_per_exam",
     "get_average_total_score_for_exam",
-
+    "calculate_and_update_student_total_score", 
+    "batch_update_students_total_score",
     # --- 图片管理 (image_repo) ---
     "list_images_by_exam",
     "list_images_by_student",
     "get_student_question_image",
     "insert_image_record",
     "scan_and_insert_images",
+    "get_unrecognized_images",
 
     # --- 结果管理 (result_repo) ---
     "upsert_ocr_result",
     "upsert_grade_result",
-    "calculate_and_update_student_total_score",
     "get_average_score_for_question",
-    "get_ocr_results_for_student",
-    "get_grade_result",
     "get_result",
+    "get_result_for_student",
     "get_student_completion_status",
-    
+    "get_ungraded_results",
 
     # --- 用户管理 (user_repo) ---
     "create_user",
@@ -173,12 +178,15 @@ __all__ = [
     "get_exam_detailed_stats",
     "get_grading_completion_stats",
     "get_ocr_completion_stats",
+    "get_grading_status_stats",
+    "get_students_by_score_range",
 
     # --- 其他/通用 (misc_repo) ---
     "initialize_database",
     "clear_exam_data",
     "get_database_stats",
     "deduplicate_images_for_exam",
+    "clear_mismatched_question_results",
     "reset_table",
     "clear_exam_results",
 

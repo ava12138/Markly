@@ -19,6 +19,7 @@ __all__ = [
     "get_student_question_image",
     "insert_image_record",
     "scan_and_insert_images",
+    "get_unrecognized_images",
 ]
 
 
@@ -115,6 +116,81 @@ def get_student_question_image(exam_id: str, secret_code: str, question_id: int)
             return str(img_root_path / img_path)
             
         return None
+    finally:
+        db.close()
+
+
+def get_unrecognized_images(exam_id: str) -> List[Dict]:
+    """
+    查询指定考试中未识别的图片路径列表。
+    
+    未识别的图片定义为：
+    1. 在images表中存在且img_type为'answer'的图片
+    2. 在results表中没有对应的recognized_text记录，或者recognized_text为空
+    
+    Args:
+        exam_id: 考试ID
+        
+    Returns:
+        包含未识别图片信息的字典列表，每个字典包含：
+        - id: 图片记录主键ID
+        - exam_id: 考试ID
+        - student_id: 学生ID  
+        - question_id: 题号
+        - full_path: 图片完整路径
+        - question_type: 题目类型
+    """
+    logger.debug(f"开始查询考试 '{exam_id}' 中未识别的图片")
+    
+    db = _get_db()
+    query = """
+        SELECT 
+            i.id,
+            i.exam_id,
+            i.student_id,
+            i.question_id,
+            i.img_path,
+            e.img_root_path,
+            q.question_type
+        FROM images i
+        JOIN exams e ON i.exam_id = e.exam_id
+        JOIN questions q ON i.exam_id = q.exam_id AND i.question_id = q.question_id
+        LEFT JOIN results r ON i.exam_id = r.exam_id 
+            AND i.student_id = r.student_id 
+            AND i.question_id = r.question_id
+        WHERE i.exam_id = ? 
+            AND i.img_type = 'answer'
+            AND (r.recognized_text IS NULL OR r.recognized_text = '')
+        ORDER BY i.student_id, i.question_id
+    """
+    
+    try:
+        cursor = db.conn.cursor()
+        cursor.execute(query, (exam_id,))
+        rows = cursor.fetchall()
+        
+        results = []
+        for row in rows:
+            id, exam_id, student_id, question_id, img_path, img_root_path, question_type = row
+            
+            # 构建完整路径
+            full_path = str(Path(img_root_path) / img_path) if img_root_path and img_path else None
+            
+            results.append({
+                "id": id,
+                "exam_id": exam_id,
+                "student_id": student_id,
+                "question_id": question_id,
+                "question_type": question_type,
+                "full_path": full_path
+            })
+        
+        logger.debug(f"查询到 {len(results)} 张未识别的图片")
+        return results
+        
+    except Exception as e:
+        logger.error(f"查询未识别图片时出错: {e}", exc_info=True)
+        return []
     finally:
         db.close()
 

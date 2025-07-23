@@ -3,13 +3,13 @@
 根据指定的模式返回一个具体的阅卷器实例。
 """
 import logging
-from typing import Dict, List, Tuple
+from typing import Dict, List, Tuple, NamedTuple
 from .base import BaseGrader
 from .api_grader import APIGrader
 from .local_grader import LocalGrader
 from .curl_grader import CurlGrader
 from .fastapi_remote import FastAPIRemoteGrader
-from schemas import Question, GradeResult
+from schemas import Question, GradeScore
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,6 @@ GRADER_MAP = {
     "local": LocalGrader,
     "curl": CurlGrader,
     "remote": FastAPIRemoteGrader,
-    # "vllm" 模式已废弃
 }
 
 __all__ = ["GRADER_MAP", "perform_grade"]
@@ -69,25 +68,23 @@ def perform_grade(
     questions: List[Question],
     answers: List[str],
     mode: str,
-    exam_id: str,
-    student_id: int,
+    use_concurrent: bool = False,  # 新增参数，控制是否并发
     **kwargs,
-) -> List[GradeResult]:
+) -> List[GradeScore]:
     """
     统一的智能评分入口函数。
 
-    该函数封装了获取阅卷器和执行批量评分的逻辑，直接返回可用于数据库存储的GradeResult对象。
+    该函数封装了获取阅卷器和执行批量评分的逻辑，直接返回可用于数据库存储的GradeScore对象。
 
     Args:
         questions (List[Question]): 问题对象列表。
         answers (List[str]): 对应的学生答案列表。
         mode (str): 阅卷器模式 (e.g., "api", "remote", "local")。
-        exam_id (str): 考试ID。
-        student_id (int): 学生ID。
+        use_concurrent (bool): 是否强制使用并发批量评分（如有实现）。
         **kwargs: 传递给阅卷器构造函数的额外参数。
 
     Returns:
-        List[GradeResult]: 包含评分结果的GradeResult对象列表。
+        List[GradeScore]: 包含评分结果的GradeScore对象列表。
 
     Raises:
         Exception: 如果评分过程中发生错误。
@@ -102,14 +99,20 @@ def perform_grade(
     try:
         grader = _get_grader(mode, **kwargs)
         logger.info(f"使用 {mode} 模式的阅卷器开始批量评分，共 {len(questions)} 道题。")
-        grading_tuples = grader.grade_batch(questions, answers)
+        # 根据use_concurrent参数决定是否并发
+        if use_concurrent and hasattr(grader, 'grade_batch_concurrent'):
+            grading_tuples = grader.grade_batch_concurrent(questions, answers)
+        elif not use_concurrent and hasattr(grader, 'grade_batch_concurrent'):
+            grading_tuples = grader.grade_single(questions, answers)
+        elif hasattr(grader, 'grade_batch_concurrent'):
+            grading_tuples = grader.grade_batch_concurrent(questions, answers)
+        else:
+            grading_tuples = grader.grade_single(questions, answers)
         
-        # 转换为GradeResult对象
+        # 转换为GradeScore对象
         grade_results = []
         for question_id, score, rationale in grading_tuples:
-            grade_result = GradeResult(
-                exam_id=exam_id,
-                student_id=student_id,
+            grade_result = GradeScore(
                 question_id=question_id,
                 score=score,
                 grader_comment=rationale

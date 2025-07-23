@@ -8,7 +8,7 @@ __pycache__/
 
 .specstory/
 data/
-input_images/
+log/
 results/
 # Distribution / packaging
 .Python

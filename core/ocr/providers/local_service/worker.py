@@ -77,11 +77,12 @@ class OCRWorker:
             self.processor = None
             self.tokenizer = None
 
-    def _decode_base64_image(self, image_uri: str) -> Image.Image:
+    def _decode_base64_image(self, image_uri: str, task_id: str = None) -> Image.Image:
         """
         从base64 URI解码图片 - 使用统一工具函数
         """
-        return base64_to_image(image_uri)
+        img = base64_to_image(image_uri)
+        return img
     
     def _recognize_image(self, image_uri: str, prompt: str) -> str:
         """
@@ -94,31 +95,17 @@ class OCRWorker:
         if image.mode != 'RGB':
             image = image.convert('RGB')
         
-        # 尝试两种消息格式，优先使用更通用的格式
-        try:
-            # 格式1：系统消息 + 用户消息（适用于大多数模型）
-            messages = [
-                {"role": "system", "content": "You are a helpful assistant."},
-                {"role": "user", "content": [
-                    {"type": "image", "image": image},
-                    {"type": "text", "text": prompt},
-                ]},
-            ]
-            
-            # 应用聊天模板
-            text = self.processor.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True
-            )
-            
-        except Exception as e:
-            logger.warning(f"[Worker] 第一种消息格式失败，尝试第二种格式: {e}")
-            # 格式2：传统格式（向后兼容）
-            messages = [{"role": "user", "content": [{"type": "image", "url": image_uri}, {"type": "text", "text": prompt}]}]
-            text = self.processor.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True
-            )
-        
-        # 处理输入
+        messages = [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": [
+                {"type": "image"},
+                {"type": "text", "text": prompt},
+            ]},
+        ]
+        text = self.processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        # 关键：图片通过images参数传递
         inputs = self.processor(
             text=[text], 
             images=[image], 
@@ -133,7 +120,6 @@ class OCRWorker:
                 **inputs, 
                 max_new_tokens=4096, 
                 do_sample=False,  # 使用贪婪搜索，确保输出确定性
-                # 移除temperature参数，因为与do_sample=False冲突
             )
             generated_ids = [
                 output_ids[len(input_ids):] 
@@ -183,10 +169,8 @@ class OCRWorker:
         task_count = 0
         last_cleanup_time = time.time()
         cleanup_interval = 30
-        
-        # 使用tqdm创建进度条，显示已处理的任务数
         pbar = tqdm(desc="OCR任务处理", unit="任务", dynamic_ncols=True)
-        
+
         try:
             while True:
                 try:
@@ -198,56 +182,28 @@ class OCRWorker:
                     task_id, image_uri, prompt = task
                     task_count += 1
 
+                    img = self._decode_base64_image(image_uri, task_id)
+                    pbar.set_description(f"OCR任务处理 (任务ID: {task_id[:8]}...)")
+                    parsed_text = self._recognize_image(image_uri, prompt)
+                    self.result_queue.put((task_id, parsed_text))
+                    pbar.update(1)
+                    pbar.set_postfix({"状态": "✅成功", "累计": task_count})
+                except Exception as recognition_error:
+                    tqdm.write(f"[Worker] ❌ 任务 {task_id} 识别失败: {recognition_error}")
+                    self.result_queue.put((task_id, f"识别过程发生错误: {recognition_error}"))
+                    pbar.set_postfix({"状态": "❌失败", "累计": task_count})
+                current_time = time.time()
+                if current_time - last_cleanup_time > cleanup_interval:
                     try:
-                        # 更新进度条描述
-                        pbar.set_description(f"OCR任务处理 (任务ID: {task_id[:8]}...)")
-                        
-                        # 使用 tqdm.write() 而不是 logger.info()
-                        # tqdm.write(f"[Worker] 🔍 开始识别任务 {task_id}")
-                        
-                        parsed_text = self._recognize_image(image_uri, prompt)
-                        self.result_queue.put((task_id, parsed_text))
-                        
-                        # 更新进度条
-                        pbar.update(1)
-                        pbar.set_postfix({"状态": "✅成功", "累计": task_count})
-                        
-                    except Exception as recognition_error:
-                        # 使用 tqdm.write() 输出错误，不会打断进度条
-                        tqdm.write(f"[Worker] ❌ 任务 {task_id} 识别失败: {recognition_error}")
-                        self.result_queue.put((task_id, f"识别过程发生错误: {recognition_error}"))
-                        
-                        # 更新进度条状态
-                        pbar.set_postfix({"状态": "❌失败", "累计": task_count})
-
-                    # 显存清理
-                    current_time = time.time()
-                    if current_time - last_cleanup_time > cleanup_interval:
-                        try:
-                            if torch.cuda.is_available():
-                                torch.cuda.empty_cache()
-                            gc.collect()
-                            last_cleanup_time = current_time
-                            # 使用 tqdm.write() 而不是 logger.debug()
-                            # tqdm.write(f"[Worker] 🧹 定期显存清理完成 (任务计数: {task_count})")
-                            pbar.set_postfix({"状态": "🧹清理", "累计": task_count})
-                        except Exception as memory_error:
-                            tqdm.write(f"[Worker] ⚠️ 内存清理警告: {memory_error}")
-
-                except Exception as e:
-                    tqdm.write(f"[Worker] ❌ 处理任务时发生错误: {e}")
-                    if 'task_id' in locals():
-                        try:
-                            self.result_queue.put((task_id, f"工作进程发生错误: {e}"))
-                        except Exception as queue_error:
-                            tqdm.write(f"[Worker] ❌ 无法将错误结果放入队列: {queue_error}")
-                            break
-        
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                        gc.collect()
+                        last_cleanup_time = current_time
+                        pbar.set_postfix({"状态": "🧹清理", "累计": task_count})
+                    except Exception as memory_error:
+                        tqdm.write(f"[Worker] ⚠️ 内存清理警告: {memory_error}")
         finally:
-            # 关闭进度条
             pbar.close()
-            
-            # 最终清理和总结
             try:
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
@@ -255,7 +211,6 @@ class OCRWorker:
                 tqdm.write(f"[Worker] ✅ 工作进程已停止，共处理了 {task_count} 个任务，最终清理完成")
             except Exception as final_cleanup_error:
                 tqdm.write(f"[Worker] ⚠️ 最终清理时出现警告: {final_cleanup_error}")
-            
             tqdm.write(f"[Worker] 🏁 工作进程已停止，共处理了 {task_count} 个任务")
 
 

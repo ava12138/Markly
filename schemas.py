@@ -112,6 +112,16 @@ class GradingHistory(BaseModel):
     operation_timestamp: Optional[datetime] = Field(default=None, description="操作时间")
 
 
+class GradeScore(BaseModel):
+    """
+    单题评分结果，仅包含题号、分数和评语。
+    用于评分引擎的原始输出。
+    """
+    question_id: int
+    score: float
+    grader_comment: Optional[str] = None
+
+
 @dataclass
 class UIConfig:
     """UI 配置类，集中管理可调布局与样式参数"""

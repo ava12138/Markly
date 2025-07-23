@@ -46,7 +46,7 @@ class ImageManager:
                 secret_code,
                 question_id
             )
-
+            logger.info(f"image_path_str: {image_path_str}")
             if not image_path_str:
                 logger.debug(f"未找到考试='{exam_id}', 密号='{secret_code}', 题目ID='{question_id}' 对应的图片。")
                 return None

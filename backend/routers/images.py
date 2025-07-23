@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Query, Body
 from pydantic import BaseModel
-from db import exam_exists, list_images_by_exam, list_images_by_student
+from db import exam_exists, list_images_by_exam, get_unrecognized_images
 from core.image_manager import ImageManager
 from backend.schemas import ImagesResponse, ImageInfo
 
@@ -39,6 +39,19 @@ async def assign_image_to_question_endpoint(request: AssignImageRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@router.get("/unrecognized/{exam_id}", response_model=ImagesResponse, summary="列出指定考试的未识别图片记录")
+async def list_unrecognized_images_for_exam(exam_id: str) -> ImagesResponse:
+    """根据考试 ID 返回所有未识别图片记录。
+
+    Args:
+        exam_id: 考试/试卷 ID。
+    """
+    if not exam_exists(exam_id):
+        raise HTTPException(status_code=404, detail=f"考试 {exam_id} 未找到")
+
+    rows = get_unrecognized_images(exam_id)
+    images: List[ImageInfo] = [ImageInfo(**row) for row in rows]
+    return ImagesResponse(exam_id=exam_id, images=images)
 
 @router.get("/{exam_id}", response_model=ImagesResponse, summary="列出指定考试的全部图片记录")
 async def list_images_for_exam(exam_id: str) -> ImagesResponse:

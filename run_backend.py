@@ -10,9 +10,10 @@ if str(ROOT_DIR) not in sys.path:
 import uvicorn
 import os
 from utils.gpu_manager import get_free_gpu
-
 from core.ocr.providers.local_service.service import OCRService
-
+from core.graders.api_grader import GRADING_INTERRUPTED
+from dotenv import load_dotenv
+load_dotenv(override=True)
 """运行 GPU FastAPI 后端脚本
 使用:  python -m scripts.run_backend  或 python scripts/run_backend.py
 """
@@ -32,6 +33,8 @@ def signal_handler(signum, frame):
         except Exception as e:
             print(f"⚠️ 停止OCR服务时发生错误: {e}")
     
+    # 设置阅卷中断标志
+    GRADING_INTERRUPTED.set()
     print("🔄 正在退出...")
     sys.exit(0)
 

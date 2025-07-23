@@ -88,7 +88,7 @@ def display_dashboard_header():
     st.markdown("""
     <div class="dashboard-header">
         <h1>📊 智慧阅卷系统 Dashboard</h1>
-        <p>系统概览 | 批量操作 | 任务监控</p>
+        <p>系统概览 | 批量操作 | 阅卷情况</p>
     </div>
     """, unsafe_allow_html=True)
 
@@ -101,7 +101,7 @@ def display_main_content():
     AuthUI.show_user_info_topbar()
     
     # 主要内容区域
-    tab1, tab2 = st.tabs(["📈 系统概览", "⚡ 批量操作"])
+    tab1, tab2, tab3 = st.tabs(["📈 系统概览", "📊 阅卷情况", "⚡ 批量操作"])
     
     with tab1:
         st.markdown("## 系统概览")
@@ -116,6 +116,12 @@ def display_main_content():
         DashboardUI.show_quick_stats()
     
     with tab2:
+        st.markdown("## 阅卷情况")
+        
+        # 阅卷情况界面
+        DashboardUI.show_grading_status()
+    
+    with tab3:
         st.markdown("## 批量操作")
         
         # 检查用户权限（需要teacher或admin权限才能进行批量操作）
@@ -126,10 +132,10 @@ def display_main_content():
             st.warning("需要教师或管理员权限才能进行批量操作")
             st.stop()
         
-
-        
         # 批量操作界面
         DashboardUI.show_batch_operations()
+    
+
 
 def display_sidebar():
     """显示侧边栏内容"""

@@ -22,9 +22,10 @@ sys.path.insert(0, str(project_root))
 from db import (
     DB_PATH,
     DatabaseManager,
-    calculate_and_update_student_total_score,
+    batch_update_students_total_score,
     clear_exam_data,
     clear_exam_results,
+    clear_mismatched_question_results,
     count_students_per_exam,
     create_user,
     deduplicate_images_for_exam,
@@ -43,6 +44,7 @@ from db import (
     scan_and_insert_images,
 )
 from schemas import ExamPaper, Question, UserCreate
+from db.misc_repo import clear_scores_and_comments
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -200,24 +202,8 @@ def cmd_update_scores(args):
     exam_id = args.exam_id
     
     try:
-        students = list_students(exam_id)
-        if not students:
-            print(f"考试 '{exam_id}' 中没有找到考生")
-            return
-        
-        print(f"正在更新考试 '{exam_id}' 的考生总分...")
-        updated_count = 0
-        
-        for student_info in students:
-            secret_code = student_info['secret_code']
-            student_id = student_info['id'] # 直接使用返回的id
-            
-            total_score = calculate_and_update_student_total_score(exam_id, student_id)
-            print(f"  密号 {secret_code}: {total_score} 分")
-            updated_count += 1
-        
-        print(f"共更新了 {updated_count} 名考生的总分")
-        
+        count = batch_update_students_total_score(exam_id)
+        print(f"已更新 {count} 名学生的总分")
     except Exception as e:
         print(f"更新总分失败: {e}")
         logger.error(f"更新总分失败: {e}", exc_info=True)
@@ -259,6 +245,58 @@ def cmd_clear_exam(args):
         print(f"考试 '{exam_id}' 的所有题目、学生、图片和结果数据已成功清除。")
 
     print(f"操作成功完成。")
+
+
+def cmd_clear_mismatched_results(args):
+    """清除指定考试中不匹配的题目结果"""
+    exam_id = args.exam_id
+    print(f"正在为考试 '{exam_id}' 清理不匹配的题目结果，请稍候...")
+    try:
+        deleted_count = clear_mismatched_question_results(exam_id)
+        if deleted_count > 0:
+            print(f"清理完成！成功删除了 {deleted_count} 条不匹配的题目结果记录。")
+        else:
+            print("没有发现不匹配的题目结果记录。")
+    except Exception as e:
+        print(f"清理不匹配题目结果时出错: {e}")
+        logger.error(f"清理不匹配题目结果失败: {e}", exc_info=True)
+
+
+def cmd_clear_scores(args):
+    """
+    清理 results 表中的 score 和 grader_comment 字段。
+    支持按分数、题号、学生过滤，默认全部清理。
+    """
+    exam_id = args.exam_id
+    score = args.score
+    question_id = args.question_id
+    student_id = args.student_id
+    dry_run = args.dry_run
+
+    # 先统计将被影响的记录数
+    import sqlite3
+    where_clauses = ["exam_id = ?"]
+    params = [exam_id]
+    if score is not None:
+        where_clauses.append("score = ?")
+        params.append(score)
+    if question_id is not None:
+        where_clauses.append("question_id = ?")
+        params.append(question_id)
+    if student_id is not None:
+        where_clauses.append("student_id = ?")
+        params.append(student_id)
+    where_sql = " AND ".join(where_clauses)
+    sql_count = f"SELECT COUNT(*) FROM results WHERE {where_sql}"
+    with sqlite3.connect(DB_PATH) as conn:
+        cur = conn.cursor()
+        cur.execute(sql_count, params)
+        count = cur.fetchone()[0]
+    if dry_run:
+        print(f"[Dry Run] 将清理 {count} 条记录（不做实际更改）")
+        return
+    affected = clear_scores_and_comments(exam_id, score, question_id, student_id)
+    print(f"已清理 {affected} 条记录的 score 和 grader_comment 字段。")
 
 
 def cmd_init_admin(args):
@@ -360,6 +398,18 @@ def main():
     clear_parser.add_argument("--clear-results", action="store_true", help="清除考试结果")
     clear_parser.add_argument("--clear-data", action="store_true", help="清除考试数据")
     
+    # clear-mismatched-results 命令
+    clear_mismatched_parser = subparsers.add_parser("clear-mismatched-results", help="清理指定考试中不匹配的题目结果")
+    clear_mismatched_parser.add_argument("exam_id", help="需要清理的考试 ID")
+
+    # clear-scores 命令
+    clear_scores_parser = subparsers.add_parser("clear-scores", help="清理 results 表中的 score 和 grader_comment 字段")
+    clear_scores_parser.add_argument("exam_id", help="考试 ID")
+    clear_scores_parser.add_argument("--score", type=float, help="仅清理指定分数的记录")
+    clear_scores_parser.add_argument("--question-id", type=int, help="仅清理指定题号的记录")
+    clear_scores_parser.add_argument("--student-id", type=int, help="仅清理指定学生的记录")
+    clear_scores_parser.add_argument("--dry-run", action="store_true", help="仅显示将被清理的记录数，不实际执行")
+
     # init-admin 命令
     init_admin_parser = subparsers.add_parser("init-admin", help="初始化管理员和基础用户")
     init_admin_parser.add_argument("--username", default="admin", help="管理员用户名 (默认: admin)")
@@ -385,6 +435,8 @@ def main():
         "update-scores": cmd_update_scores,
         "clear": cmd_clear_exam,
         "deduplicate-images": cmd_deduplicate_images,
+        "clear-mismatched-results": cmd_clear_mismatched_results,
+        "clear-scores": cmd_clear_scores,
         "init-admin": cmd_init_admin,
         "reset-table": cmd_reset_table,
     }

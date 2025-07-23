@@ -15,6 +15,7 @@ from schemas import ExamPaper, Question
 from utils.session_manager import SessionManager
 from utils.text_processor import latex_formatter
 from utils.api_client import api_client
+from utils.auth_manager import auth_manager
 
 from .base_components import BaseUIComponents
 
@@ -238,6 +239,9 @@ class GradingUIComponents(BaseUIComponents):
 
         exam_id = st.session_state.selected_exam_id
 
+        # 初始化 current_exam_id_for_students，防止 AttributeError
+        st.session_state.setdefault("current_exam_id_for_students", None)
+
         # 当试卷切换时，重新获取学生列表并清空状态
         if (st.session_state.current_exam_id_for_students != exam_id or "current_exam_id_for_students" not in st.session_state):
             
@@ -343,24 +347,73 @@ class GradingUIComponents(BaseUIComponents):
 
     @staticmethod
     def _display_ocr_results(question: Question, student: Dict) -> str:
-        st.markdown("**识别结果（可编辑）**")
+        """显示并允许编辑OCR识别结果，并通过on_change保存。"""
+        session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
+        pristine_key = f"pristine_{session_key}"
+        widget_key = f"ocr_textarea_{student['id']}_{question.id}"
 
-        text_key = SessionManager.get_editable_ocr_text_key(student["id"], question.id)
-        current_content = st.session_state.get(text_key, "")
+        # 如果session中没有，则从数据库获取初始值
+        if session_key not in st.session_state:
+            try:
+                result = api_client.get_student_single_result(
+                    exam_id=st.session_state.selected_exam_id,
+                    student_id=student['id'],
+                    question_id=question.id
+                )
+                initial_text = result.get('recognized_text', '')
+            except Exception:
+                initial_text = ''
+            
+            # 初始化 "逻辑" 和 "原始" 状态
+            st.session_state[session_key] = initial_text
+            st.session_state[pristine_key] = initial_text
+        
+        # 关键修复：在渲染前，始终将控件的状态与逻辑状态同步
+        st.session_state[widget_key] = st.session_state.get(session_key, "")
 
-        edited_content = st.text_area(
-            "识别内容",
-            value=current_content,
-            height=200,
-            key=f"ocr_edit_{student['id']}_{question.id}",
-            help="可直接编辑识别结果，按Ctrl+Enter保存",
-            label_visibility="collapsed",
+        # st.text_area会自动从它的key中获取和显示值
+        st.text_area(
+            "识别结果（可编辑）",
+            key=widget_key,
+            height=st.session_state.ui_config.ocr_result_height,
+            on_change=GradingUIComponents._handle_ocr_text_change,
+            args=(student['id'], question.id)
         )
+        
+        # 返回当前显示的值
+        return st.session_state.get(widget_key, "")
 
-        if edited_content != current_content:
-            st.session_state[text_key] = edited_content
+    @staticmethod
+    def _handle_ocr_text_change(student_id: int, question_id: int):
+        """当OCR文本框内容改变时调用的回调函数。"""
+        session_key = SessionManager.get_editable_ocr_text_key(student_id, question_id)
+        pristine_key = f"pristine_{session_key}"
+        widget_key = f"ocr_textarea_{student_id}_{question_id}"
 
-        return st.session_state.get(text_key, "")
+        # 关键修复：从组件自身的key中获取最新的值
+        current_text = st.session_state.get(widget_key, "")
+        original_text = st.session_state.get(pristine_key, "")
+
+        if current_text != original_text:
+            try:
+                user_id = auth_manager.get_current_user_id()
+                api_client.record_ocr(
+                    exam_id=st.session_state.selected_exam_id,
+                    student_id=student_id,
+                    question_id=question_id,
+                    text=current_text,
+                    user_id=user_id,
+                )
+                # 更新 "原始" 和 "显示" 状态为当前已保存的文本
+                st.session_state[pristine_key] = current_text
+                st.session_state[session_key] = current_text
+                st.toast(f"题目 {question_id} 的修改已保存！")
+                logger.info(f"OCR文本已通过on_change保存: 学生{student_id}, 题目{question_id}")
+            except Exception as e:
+                logger.error(f"通过 on_change 保存OCR文本失败: {e}", exc_info=True)
+                st.error(f"保存失败: {e}")
+                # 可选：在这里可以把UI上的值回滚
+                # st.session_state[widget_key] = original_text
 
     @staticmethod
     def _display_content_preview(edited_text: str):
