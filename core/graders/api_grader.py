@@ -5,7 +5,12 @@ from typing import List, Dict, Any, Tuple
 from openai import OpenAI
 from dotenv import load_dotenv
 import re
-from utils.text_processor import extract_json_from_string, simple_answer_match, strip_leading_question_number, is_blank_answer, clean_recognition_text_for_matching
+from utils.text_processor import (
+    extract_json_from_string, 
+    simple_answer_match, 
+    is_blank_answer, 
+    clean_recognition_text_for_matching
+)
 from schemas import Question
 from core.graders.base import BaseGrader
 from core.prompts import GraderPrompts

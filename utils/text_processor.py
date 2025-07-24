@@ -299,6 +299,10 @@ def clean_recognition_text_for_matching(text: str, question_id: int) -> str:
     if not text:
         return ""
     cleaned = text.strip()
+    # 去除如“二、填空题”、“三、填空题”、“一、选择题”等大标题前缀
+    cleaned = re.sub(r'^[一二三四五六七八九十百千万]+、[^\d\w\n]*[\u4e00-\u9fa5]+\s*', '', cleaned)
+    # 先去除LaTeX题号格式，如 $^{13}$.、^{13}.、$13$.
+    cleaned = re.sub(r'^(\$)?\^?\{?' + str(question_id) + r'\}?\$?\.?\s*', '', cleaned)
     # 修正：去除如 14. 0 这样的题号前缀，点/顿号/句号都支持
     cleaned = re.sub(r'^\^?\{?' + str(question_id) + r'\}?[\.、。]?\s*', '', cleaned)
     # 移除复杂的题目前缀格式，包括：

@@ -108,7 +108,7 @@ async def get_student_completion_status(
         logger.error(f"获取学生完成状态失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取状态失败: {str(e)}") 
     
-@router.post("/update-score/{exam_id}", summary="更新学生总分")
+@router.post("/update-score/{exam_id}/{student_id}", summary="更新学生总分")
 async def update_student_total_score(exam_id: str, student_id: int):
     """更新学生总分"""
     try:
