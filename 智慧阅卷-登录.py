@@ -7,6 +7,7 @@ from utils.session_manager import SessionManager
 from pathlib import Path
 from ui.auth_components import AuthUIComponents
 
+
 def _validate_password_strength(password: str) -> bool:
     """
     验证密码强度（内部系统，要求较低）
@@ -158,7 +159,7 @@ if auth_manager.is_authenticated():
         if st.button("登出", key="logout_main"):
             auth_manager.logout()
     
-    # 导航到主应用 - 默认数据面板页面
+    # 自动跳转到数据面板页
     st.switch_page("pages/1_数据面板.py")
 
 else:

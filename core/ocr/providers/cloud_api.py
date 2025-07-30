@@ -79,6 +79,10 @@ class CloudAPIRecognizer(BaseOCRRecognizer):
         try:
             image_base64 = image_to_base64_uri(image)
             
+            # 从prompt管理类获取system prompt
+            from core.prompts import OcrPrompts
+            system_prompt = OcrPrompts.get_system_prompt()
+
             content = [
                 {"type": "text", "text": prompt},
                 {
@@ -89,7 +93,10 @@ class CloudAPIRecognizer(BaseOCRRecognizer):
             
             response = self.client.chat.completions.create(
                 model=self.model_name,
-                messages=[{"role": "user", "content": content}],
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": content}
+                ],
                 temperature=0.0
             )
             

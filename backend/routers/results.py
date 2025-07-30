@@ -12,6 +12,7 @@ from db import (
     get_result_for_student, 
     record_grading_operation,
     get_ungraded_results,
+    get_manual_score_for_student_question,
 )
 
 router = APIRouter(
@@ -212,3 +213,22 @@ async def update_grade_result_with_history(
 async def get_ungraded_results_endpoint(exam_id: str):
     results = get_ungraded_results(exam_id)
     return results
+
+@router.get("/manual-score/{exam_id}/{secret_code}/{question_id}", summary="获取学生题目人工分数")
+async def get_student_manual_score(exam_id: str, secret_code: str, question_id: int):
+    """
+    获取指定学生指定题目的人工分数
+    
+    Args:
+        exam_id: 考试ID
+        secret_code: 学生密号
+        question_id: 题目ID
+    """
+    manual_score = get_manual_score_for_student_question(exam_id, secret_code, question_id)
+    return {
+        "exam_id": exam_id,
+        "secret_code": secret_code,
+        "question_id": question_id,
+        "manual_score": manual_score
+    }
+

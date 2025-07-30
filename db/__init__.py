@@ -46,6 +46,7 @@ from .result_repo import (
     get_result_for_student,
     get_student_completion_status,
     get_ungraded_results,
+    get_manual_score_for_student_question,
 )
 from .student_repo import (
     create_student_if_not_exists,
@@ -65,6 +66,7 @@ from .misc_repo import (
     get_database_stats,
     deduplicate_images_for_exam,
     clear_mismatched_question_results,
+    clear_mismatched_results_for_quality_comparison,
     reset_table,
     clear_exam_results,
 )
@@ -103,6 +105,8 @@ from .stats_repo import (
     get_ocr_completion_stats,
     get_grading_status_stats,
     get_students_by_score_range,
+    get_total_score_pairs,
+    get_item_score_pairs,
 )
 
 # --- 统一导出所有公共 API ---
@@ -180,6 +184,8 @@ __all__ = [
     "get_ocr_completion_stats",
     "get_grading_status_stats",
     "get_students_by_score_range",
+    "get_total_score_pairs",
+    "get_item_score_pairs",
 
     # --- 其他/通用 (misc_repo) ---
     "initialize_database",
@@ -187,6 +193,7 @@ __all__ = [
     "get_database_stats",
     "deduplicate_images_for_exam",
     "clear_mismatched_question_results",
+    "clear_mismatched_results_for_quality_comparison",
     "reset_table",
     "clear_exam_results",
 

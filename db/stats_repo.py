@@ -15,7 +15,9 @@ __all__ = [
     "get_grading_completion_stats",
     "get_ocr_completion_stats",
     "get_grading_status_stats",
-    "get_students_by_score_range"
+    "get_students_by_score_range",
+    "get_total_score_pairs",
+    "get_item_score_pairs"  
 ]
 
 logger = logging.getLogger(__name__)
@@ -396,10 +398,88 @@ def get_students_by_score_range(exam_id: str, min_score: float, max_score: float
     finally:
         db.close()
 
+def get_total_score_pairs(exam_id: str) -> list[dict]:
+    """
+    获取指定试卷下所有考生的人工总分与AI总分对比。
+    返回: List[Dict]，每个dict包含 exam_id, secret_code, manual_score, ai_score, absent
+    """
+    logger.debug(f"开始获取试卷{exam_id}的总分对比数据")
+    db = _get_db()
+    try:
+        sql = '''
+        SELECT ms.exam_id, ms.secret_code, ms.total_score as manual_score, s.total_score as ai_score, ms.absent
+        FROM manual_students ms
+        LEFT JOIN students s ON ms.exam_id = s.exam_id AND ms.secret_code = s.secret_code
+        WHERE ms.exam_id = ?
+        '''
+        rows = db.conn.execute(sql, (exam_id,)).fetchall()
+        result = []
+        for row in rows:
+            result.append({
+                "exam_id": row[0],
+                "secret_code": row[1],
+                "manual_score": row[2],
+                "ai_score": row[3],
+                "absent": row[4]
+            })
+        logger.info(f"成功获取试卷{exam_id}的总分对比数据，共{len(result)}条")
+        return result
+    except Exception as e:
+        logger.error(f"获取试卷{exam_id}总分对比数据失败: {e}", exc_info=True)
+        return []
+    finally:
+        db.close()
 
+def get_item_score_pairs(exam_id: str) -> list[dict]:
+    """
+    获取指定试卷下所有考生每题的人工分与AI分对比。
+    返回: List[Dict]，每个dict包含 exam_id, secret_code, question_id, manual_score, ai_score
+    以results为主，manual_score为manual_scores中以results.question_id为前缀且score_type='single'的分数之和。
+    """
+    logger.debug(f"开始获取试卷{exam_id}的逐题分数对比数据（聚合小题分数）")
+    db = _get_db()
+    try:
+        sql = '''
+        SELECT 
+            r.exam_id, 
+            s.secret_code,
+            r.question_id, 
+            (
+                SELECT SUM(ms.score) FROM manual_scores ms
+                WHERE ms.exam_id = r.exam_id
+                  AND ms.secret_code = s.secret_code
+                  AND ms.score_type = 'single'
+                  AND ms.question_id LIKE CAST(r.question_id AS TEXT) || '%'
+            ) as manual_score,
+            r.score as ai_score
+        FROM results r
+        LEFT JOIN students s ON r.exam_id = s.exam_id AND r.student_id = s.id
+        WHERE r.exam_id = ?
+        '''
+        rows = db.conn.execute(sql, (exam_id,)).fetchall()
+        result = []
+        for row in rows:
+            result.append({
+                "exam_id": row[0],
+                "secret_code": row[1],
+                "question_id": str(row[2]),
+                "manual_score": row[3],
+                "ai_score": row[4]
+            })
+        logger.info(f"成功获取试卷{exam_id}的逐题分数对比数据（聚合小题分数），共{len(result)}条")
+        return result
+    except Exception as e:
+        logger.error(f"获取试卷{exam_id}逐题分数对比数据失败: {e}", exc_info=True)
+        return []
+    finally:
+        db.close()
+        
 # ==================== 内部辅助函数 ====================
 
 def _get_db() -> DatabaseManager:
     """获取数据库管理器实例"""
     return DatabaseManager(DB_PATH)
+
+
+
 

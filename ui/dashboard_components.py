@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 logger = logging.getLogger(__name__)
 
 
+
 class DashboardUIComponents:
     """Dashboard相关的UI组件类"""
     
@@ -123,21 +124,9 @@ class DashboardUIComponents:
                         "题目数": exam.get("total_questions", 0),
                         "OCR进度": f"{exam.get('ocr_progress', 0):.1%}",
                         "评分进度": f"{exam.get('grading_progress', 0):.1%}",
-                        "平均分": f"{exam.get('avg_score', 0):.1f}" if exam.get('avg_score') is not None else "暂无",
                     })
                 
                 st.dataframe(exam_stats, use_container_width=True)
-            
-            # 最近活动统计和快速操作
-            recent_count = overview_data.get("recent_activity_count", 0)
-            
-            col1, col2 = st.columns([2, 1])
-            with col1:
-                st.markdown(f"### 最近活动 ({recent_count} 项)")
-            with col2:
-                if st.button("🔄 刷新数据", key="overview_refresh"):
-                    st.session_state.dashboard_stats_cache = None
-                    st.rerun()
             
         except Exception as e:
             st.error(f"获取系统概览失败: {str(e)}")
@@ -372,7 +361,7 @@ class DashboardUIComponents:
                 processing_mode = st.radio(
                     "选择处理模式",
                     ["串行处理", "并发处理"],
-                    index=1,  # 默认选择并发
+                    index=0,  # 默认选择并发
                     horizontal=True,
                     help="并发处理速度更快，但消耗更多系统资源"
                 )
@@ -386,18 +375,13 @@ class DashboardUIComponents:
                         batch_size = st.slider("批次大小", 10, 100, 50)
 
                 # 修改启动按钮
-                if st.button("🚀 启动批量识别", key="start_batch_ocr"):
+                if st.button("🚀 启动批量识别", key="start_batch_ocr", use_container_width=True):
                     if processing_mode == "串行处理":
                         DashboardUIComponents._start_serial_recognition(selected_exam_id, students, questions, ocr_mode)
                     else:
                         DashboardUIComponents._start_concurrent_recognition(selected_exam_id, students, questions, ocr_mode)
                 # 停止按钮
-                if st.button(
-                    "⏹️ 停止任务", 
-                    key="stop_batch_task", 
-                    use_container_width=True,
-                    type="secondary"
-                ):
+                if st.button("⏹️ 停止任务", key="stop_batch_task", use_container_width=True):
                     try:
                         # 调用后端API停止OCR服务
                         result = api_client.stop_ocr_service()
@@ -423,7 +407,7 @@ class DashboardUIComponents:
                 st.caption(f"💡 当前评分模式: {grade_mode}")
             with col2:
                 st.markdown("&nbsp;")
-                if st.button("🚀 启动批量评分", key="start_batch_grade"):
+                if st.button("🚀 启动批量评分", key="start_batch_grade", use_container_width=True):
                     try:
                         current_user_id = auth_manager.get_current_user_id()
                         logger.info(f"用户{current_user_id}启动批量评分 exam_id={selected_exam_id}, mode={grade_mode}")
@@ -446,7 +430,7 @@ class DashboardUIComponents:
                         import traceback
                         st.code(traceback.format_exc())
                 # 新增终止按钮
-                if st.button("🛑 终止识别服务", key="abort_batch_grade"):
+                if st.button("🛑 终止识别服务", key="abort_batch_grade", use_container_width=True):
                     try:
                         current_user_id = auth_manager.get_current_user_id()
                         logger.info(f"用户{current_user_id}请求终止批量评分 exam_id={selected_exam_id}")
@@ -475,28 +459,6 @@ class DashboardUIComponents:
                 - 建议在网络稳定的环境下进行
                 """)
             
-            # 诊断工具
-            st.markdown("---")
-            st.markdown("### 🔧 诊断工具")
-            with st.expander("图片诊断 - 检查可能的问题图片"):
-                # 获取考试的题目ID列表
-                questions_list = exam_paper.get('questions', []) if isinstance(exam_paper, dict) else exam_paper.questions
-                question_ids = [q.get('id') if isinstance(q, dict) else q.id for q in questions_list]
-                
-                col1, col2 = st.columns(2)
-                with col1:
-                    diag_student_id = st.number_input("学生ID", min_value=1, key="diag_student")
-                with col2:
-                    # 使用下拉框选择题目ID
-                    if question_ids:
-                        diag_question_id = st.selectbox("题目ID", options=question_ids, key="diag_question")
-                    else:
-                        st.warning("该试卷暂无题目数据")
-                        diag_question_id = None
-                
-                if diag_question_id is not None and st.button("🔍 诊断图片", key="diagnose_image"):
-                    DashboardUIComponents._diagnose_image(selected_exam_id, diag_student_id, diag_question_id)
-                    
         except Exception as e:
             st.error(f"加载操作面板失败: {e}")
             with st.expander("🔍 详细错误信息"):
@@ -1108,6 +1070,8 @@ class DashboardUIComponents:
             else:
                 st.info("暂无分数分布数据")
 
+            st.divider()
+
             st.markdown("### 📝 题目平均分")
             question_difficulty = grading_stats.get("question_difficulty", [])
             if question_difficulty:
@@ -1123,14 +1087,7 @@ class DashboardUIComponents:
             else:
                 st.info("暂无题目难度数据")
 
-            # 及格率
-            st.markdown("### 🎯 及格率统计")
-            pass_count = grading_stats.get("pass_count", 0)
-            pass_rate = grading_stats.get("pass_rate", 0)
-            pass_threshold = grading_stats.get("pass_threshold", 0)
-            st.markdown(f"**及格线** (≥{pass_threshold:.1f}分，得分率20%)")
-            st.progress(pass_rate / 100)
-            st.caption(f"及格人数: {pass_count} / {grading_stats.get('student_count', 0)} ({pass_rate}%)")
+            st.divider()
             # 学生排名
             st.markdown("### 🏆 学生排名（前20名）")
             top_students = grading_stats.get("top_students", [])
@@ -1174,52 +1131,23 @@ class DashboardUIComponents:
                 with col_prev:
                     if page > 1 and st.button("上一页", key="score_range_prev_btn"):
                         st.session_state['score_range_detail_page'] = page - 1
-                        st.rerun()
+
                 with col_next:
                     if page < total_pages and st.button("下一页", key="score_range_next_btn"):
                         st.session_state['score_range_detail_page'] = page + 1
-                        st.rerun()
+
                 with col_close:
                     if st.button("关闭明细", key="score_range_close_btn"):
                         st.session_state['show_score_range_detail_flag'] = False
                         st.session_state['score_range_detail_selected'] = None
                         st.session_state['score_range_detail_page'] = 1
-                        st.rerun()
+
 
         except Exception as e:
             st.error(f"获取阅卷情况失败: {e}")
             logger.error(f"获取阅卷情况失败: {e}", exc_info=True)
 
-    @staticmethod
-    def _diagnose_image(exam_id: str, student_id: int, question_id: str):
-        """诊断单张图片的OCR结果"""
-        try:
-            # 获取图片路径
-            img_path = api_client.get_image_path(exam_id, student_id, question_id)
-            if not img_path:
-                st.error(f"未找到图片: 试卷ID={exam_id}, 学生ID={student_id}, 题目ID={question_id}")
-                return
 
-            # 读取图片
-            with open(img_path, 'rb') as f:
-                img_bytes = f.read()
-
-            # 显示图片
-            st.image(img_bytes, caption=f"试卷ID: {exam_id}, 学生ID: {student_id}, 题目ID: {question_id}", use_column_width=True)
-
-            # 获取OCR结果
-            ocr_result = api_client.get_ocr_result(exam_id, student_id, question_id)
-            if ocr_result:
-                st.markdown("### OCR结果")
-                st.text(ocr_result.get('text', '暂无识别结果'))
-                st.caption(f"识别时间: {ocr_result.get('timestamp', 'N/A')}")
-                st.caption(f"用户: {ocr_result.get('user_id', 'N/A')}")
-            else:
-                st.warning(f"未找到OCR结果: 试卷ID={exam_id}, 学生ID={student_id}, 题目ID={question_id}")
-
-        except Exception as e:
-            st.error(f"诊断图片失败: {e}")
-            logger.error(f"诊断图片失败: {e}", exc_info=True)
 
 
 

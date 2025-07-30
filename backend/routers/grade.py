@@ -3,13 +3,16 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from typing import List
 
-from db import upsert_grade_result, get_exam_paper, get_ungraded_results
+from db import upsert_grade_result, get_exam_paper, get_ungraded_results, batch_update_students_total_score
 from backend.schemas import (
     GradeResponse, GradeItem, GradeRequest, UpsertGradeRequest,
     BatchGradeUngradedRequest, BatchGradeUngradedResponse
 )
 from core.graders import perform_grade
 from schemas import GradeResult
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/grade",
@@ -117,7 +120,10 @@ async def batch_grade_ungraded(req: BatchGradeUngradedRequest):
                             grader_comment=gr.grader_comment
                         ))
                         success_count += 1
+                        logger.info(f"成功处理批次: {success_count} 条")
+
             except Exception as e:
+                logger.error(f"处理批次时出错: {str(e)}")
                 all_errors.append(f"处理批次时出错: {str(e)}")
                 failed_count += len(batch)
             batch = []
@@ -156,8 +162,13 @@ async def batch_grade_ungraded(req: BatchGradeUngradedRequest):
                     ))
                     success_count += 1
         except Exception as e:
+            logger.error(f"处理批次时出错: {str(e)}")
             all_errors.append(f"处理批次时出错: {str(e)}")
             failed_count += len(batch)
+
+    logger.info(f"处理批次完成: 成功 {success_count} 条, 失败 {failed_count} 条")
+    # 5. 更新学生总分
+    batch_update_students_total_score(req.exam_id)
     return BatchGradeUngradedResponse(
         total_processed=len(ungraded_data),
         success_count=success_count,

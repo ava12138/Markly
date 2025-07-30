@@ -95,8 +95,12 @@ class OCRWorker:
         if image.mode != 'RGB':
             image = image.convert('RGB')
         
+        # 从prompt管理类获取system prompt
+        from core.prompts import OcrPrompts
+        system_prompt = OcrPrompts.get_system_prompt()
+
         messages = [
-            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": [
                 {"type": "image"},
                 {"type": "text", "text": prompt},

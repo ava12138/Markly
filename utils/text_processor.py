@@ -1,10 +1,51 @@
 import re
 import json
-from typing import Dict, Any
+from typing import Dict, Any, List, Tuple
 import logging
+from schemas import Question
 
 logger = logging.getLogger(__name__)
 
+def calculate_dynamic_thresholds(questions: List[Question]) -> Tuple[float, Dict[int, float]]:
+    """
+    基于试卷题目信息动态计算对比阈值
+    
+    Args:
+        questions: 题目列表
+        
+    Returns:
+        (total_threshold, item_thresholds): 总分阈值和逐题阈值字典
+    """
+    if not questions:
+        return 3.0, {}  # 默认值
+    
+    # 计算主观题数量
+    subjective_count = sum(1 for q in questions if q.question_type == "subjective")
+    
+    # 1. 总分阈值：主观题数量 × 1分
+    total_threshold = subjective_count * 1.0
+    
+    # 2. 逐题阈值计算
+    item_thresholds = {}
+    for question in questions:
+        question_id = question.id
+        question_type = question.question_type
+        
+        if question_type == "fill_blank":
+            # 填空题：不允许误差
+            threshold = 0.0
+        elif question_type == "subjective":
+            # 主观题：允许1分误差
+            threshold = 1.0
+        else:
+            # 其他题型：默认1分误差
+            threshold = 1.0
+        
+        item_thresholds[question_id] = threshold
+    
+    logger.info(f"动态阈值计算完成: 总分阈值={total_threshold:.1f}, 主观题数量={subjective_count}")
+    
+    return total_threshold, item_thresholds
 
 def latex_formatter(text: str, question_type: str) -> str:
     """
@@ -455,6 +496,13 @@ def simple_answer_match(student_answer: str, standard_answer: str, question_id: 
             return abs(student_num - standard_num) < 1e-6
         except Exception:
             pass
+    # 2.2 等式右侧/左侧为标准答案
+    if '=' in cleaned_student:
+        left, right = map(str.strip, cleaned_student.split('=', 1))
+        # 只在标准答案为纯数字时启用
+        if re.fullmatch(r'-?\d+(\.\d+)?', normalized_standard):
+            if right == normalized_standard or left == normalized_standard:
+                return True
     # 2.5 一元一次方程斜截式等价判断
     # 仅当两边都包含=号且含有y时才进行
     if '=' in cleaned_student and '=' in normalized_standard and ('y' in cleaned_student and 'y' in normalized_standard):

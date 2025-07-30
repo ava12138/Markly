@@ -51,6 +51,7 @@ class APIGrader(BaseGrader):
         total_questions = len(questions)
         for i, (question, answer) in enumerate(zip(questions, student_answers)):
             st_answer = student_answers[i]
+            st_answer = clean_recognition_text_for_matching(st_answer, question.id)
             logger.info(f"正在阅卷题目 {question.id} ({i+1}/{total_questions})...")
             try:
                 # 根据题目类型选择评分策略
@@ -102,6 +103,7 @@ class APIGrader(BaseGrader):
                 logger.warning("阅卷任务被中断，提前退出。")
                 return (idx, (question.id, 0.0, "任务被中断"))
             try:
+                st_answer = clean_recognition_text_for_matching(st_answer, question.id)
                 logger.info(f"[并发] 正在阅卷题目 {question.id} ({idx+1}/{total_questions})...")
                 if question.question_type == "fill_blank":
                     score, rationale = self._grade_fill_blank(question, st_answer)
@@ -140,9 +142,16 @@ class APIGrader(BaseGrader):
             logger.info(f"发送API请求到模型: {self.model_name}")
             logger.debug(f"请求内容长度: {len(prompt)} 字符")
             
+            # 从prompt管理类获取system prompt
+            from core.prompts import GraderPrompts
+            system_prompt = GraderPrompts.get_system_prompt()
+
             response = self.client.chat.completions.create(
                 model=self.model_name,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt}
+                ],
                 temperature=temperature,
             )
             

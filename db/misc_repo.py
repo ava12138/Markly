@@ -12,7 +12,7 @@ __all__ = [
     "deduplicate_images_for_exam",
     "clear_exam_results",
     "clear_exam_data",
-    "clear_mismatched_question_results",
+    "clear_mismatched_results_for_quality_comparison",
     "reset_table",
 ]
 
@@ -271,6 +271,111 @@ def clear_scores_and_comments(exam_id: str, score: float = None, question_id: in
             return affected
     except Exception as e:
         logger.error(f"清理 results 表 score/grader_comment 失败: {e}", exc_info=True)
+        return 0
+    finally:
+        db.close()
+
+
+def clear_mismatched_results_for_quality_comparison(exam_id: str) -> int:
+    """
+    根据质量对比结果，清空不一致的数据，以便重新识别和阅卷。
+    
+    Args:
+        exam_id (str): 考试ID
+    
+    Returns:
+        int: 受影响的记录数
+    """
+    
+    db = _get_db()
+    try:
+        with db.conn:
+            # 获取质量对比数据
+            from .stats_repo import get_item_score_pairs
+            from utils.text_processor import calculate_dynamic_thresholds
+            from db import list_questions_by_exam
+            
+            # 获取题目信息用于计算阈值
+            questions = list_questions_by_exam(exam_id)
+            _, item_thresholds = calculate_dynamic_thresholds(questions)
+            
+            item_score_pairs = get_item_score_pairs(exam_id)
+            
+            # 收集需要清空的题目信息
+            items_to_clear = set()
+            
+            # 处理所有逐题不一致的数据
+            total_rows = len(item_score_pairs)
+            mismatch_count = 0
+            threshold_examples = []
+            
+            # 检查是否有manual_scores数据
+            manual_scores_count = db.conn.execute(
+                "SELECT COUNT(*) FROM manual_scores WHERE exam_id = ?", 
+                (exam_id,)
+            ).fetchone()[0]
+            logger.info(f"manual_scores表中该试卷的记录数: {manual_scores_count}")
+            
+            for row in item_score_pairs:
+                manual = row.get("manual_score")
+                ai = row.get("ai_score")
+                
+                # 处理NULL值
+                if manual is None:
+                    manual = 0
+                if ai is None:
+                    ai = 0
+                
+                diff = abs(manual - ai)
+                
+                # 获取该题的阈值
+                question_id = int(row.get("question_id", 0))
+                item_threshold = item_thresholds.get(question_id, 1.0)  # 默认阈值
+                
+                # 记录一些示例用于调试
+                if len(threshold_examples) < 5:
+                    threshold_examples.append({
+                        "question_id": question_id,
+                        "manual": manual,
+                        "ai": ai,
+                        "diff": diff,
+                        "threshold": item_threshold,
+                        "is_mismatch": diff > item_threshold,
+                        "secret_code": row.get("secret_code")
+                    })
+                
+                # 判断是否不一致
+                if diff > item_threshold:  # 不一致
+                    mismatch_count += 1
+                    secret_code = row.get("secret_code")
+                    if secret_code and question_id:
+                        # 获取学生ID
+                        student_row = db.conn.execute(
+                            "SELECT id FROM students WHERE exam_id = ? AND secret_code = ?",
+                            (exam_id, secret_code)
+                        ).fetchone()
+                        if student_row:
+                            student_id = student_row[0]
+                            items_to_clear.add((student_id, question_id))
+            
+            logger.info(f"总数据条数: {total_rows}, 不一致条数: {mismatch_count}")
+            logger.info(f"阈值示例: {threshold_examples}")
+            logger.info(f"需要清空的记录数: {len(items_to_clear)}")
+            
+            # 执行清空操作：只清空逐题数据
+            affected_count = 0
+            for student_id, question_id in items_to_clear:
+                cursor = db.conn.execute(
+                    "UPDATE results SET recognized_text = NULL, score = NULL, grader_comment = NULL WHERE exam_id = ? AND student_id = ? AND question_id = ?",
+                    (exam_id, student_id, question_id)
+                )
+                affected_count += cursor.rowcount
+            
+            logger.info(f"成功清空 {affected_count} 条不一致的记录")
+            return affected_count
+            
+    except Exception as e:
+        logger.error(f"清空不一致数据失败: {e}", exc_info=True)
         return 0
     finally:
         db.close()

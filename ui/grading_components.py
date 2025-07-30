@@ -441,21 +441,61 @@ class GradingUIComponents(BaseUIComponents):
 
     @staticmethod
     def _display_grading_result(question: Question, student: Dict):
-        """显示单题的阅卷结果"""
+        """显示单题的阅卷结果 - 支持对比和编辑"""
         st.markdown("**批阅结果**")
 
         score_key = SessionManager.get_score_key(student["id"], question.id)
         comment_key = SessionManager.get_comment_key(student["id"], question.id)
+        manual_score_key = SessionManager.get_manual_score_key(student["id"], question.id)
 
-        score = st.session_state.get(score_key)
+        ai_score = st.session_state.get(score_key)
         comment = st.session_state.get(comment_key)
+        manual_score = st.session_state.get(manual_score_key)
 
         with st.container(border=True, height=200):
-            if score is not None:
-                st.metric("得分", f"{score} / {question.score}")
-                if comment:
-                    st.info(f"**给分理由:** {comment}")
-                else:
-                    st.info("无评语。")
+            # 分数对比行
+            col1, col2, col3 = st.columns([1, 1, 2])
+            
+            with col1:
+                st.metric("AI评分", f"{ai_score or 0} / {question.score}")
+            
+            with col2:
+                st.metric("人工评分", f"{manual_score or 0} / {question.score}")
+            
+            with col3:
+                # AI分数编辑
+                if ai_score is not None:
+                    new_score = st.number_input(
+                        "修改AI分数",
+                        min_value=0.0,
+                        max_value=float(question.score),
+                        value=float(ai_score),
+                        step=0.5,
+                        key=f"score_edit_{student['id']}_{question.id}"
+                    )
+                    if new_score != ai_score:
+                        # 使用record_grade函数保存修改后的分数
+                        from utils.auth_manager import auth_manager
+                        
+                        user_id = auth_manager.get_current_user_id() if auth_manager else None
+                        try:
+                            api_client.record_grade(
+                                exam_id=st.session_state.get("selected_exam_id"),
+                                student_id=student["id"],
+                                question_id=question.id,
+                                score=new_score,
+                                grader_comment=comment,
+                                user_id=user_id
+                            )
+                            # 更新session state
+                            st.session_state[score_key] = new_score
+                            st.success(f"分数已更新为: {new_score}")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"分数更新失败: {e}")
+            
+            # 评语显示
+            if comment:
+                st.info(f"**AI评语:** {comment}")
             else:
-                st.info("待阅卷")
+                st.info("无AI评语")

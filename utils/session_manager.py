@@ -452,6 +452,11 @@ class SessionManager:
         return f"comment_input_{student_id}_{question_id}"
 
     @staticmethod
+    def get_manual_score_key(student_id: int, question_id: int) -> str:
+        """获取用于存储学生题目人工分数的session_state键。"""
+        return f"manual_score_{student_id}_{question_id}"
+
+    @staticmethod
     def load_student_results_to_state(exam_id: str, student_id: int):
         """将指定学生的 OCR 及阅卷结果批量写入 st.session_state。
 
@@ -463,6 +468,10 @@ class SessionManager:
         except Exception as e:
             logger.error(f"获取学生 {student_id} 结果失败: {e}")
             return
+        
+        # 获取学生密号用于查询人工分数
+        secret_code = SessionManager.get_student_code(student_id)
+        
         for item in results:
             qid = item["question_id"]
 
@@ -479,6 +488,18 @@ class SessionManager:
                 st.session_state[score_key] = item["score"]
             if comment_key not in st.session_state and item.get("grader_comment") is not None:
                 st.session_state[comment_key] = item["grader_comment"]
+                
+            # 人工分数
+            manual_score_key = SessionManager.get_manual_score_key(student_id, qid)        
+            # 加载人工分数
+            if manual_score_key not in st.session_state:
+                try:
+                    manual_score = api_client.get_student_manual_score(exam_id, secret_code, qid)
+                    if manual_score is not None:
+                        st.session_state[manual_score_key] = manual_score
+                except Exception as e:
+                    logger.error(f"获取学生 {student_id} 题目 {qid} 人工分数失败: {e}")
+                    st.session_state[manual_score_key] = None
 
     @staticmethod
     def clear_student_specific_state(student_id_to_clear: int):
@@ -491,6 +512,7 @@ class SessionManager:
             f"text_area_{student_id_to_clear}_",
             f"score_input_{student_id_to_clear}_",
             f"comment_input_{student_id_to_clear}_",
+            f"manual_score_{student_id_to_clear}_",
         ]
         
         # 找出所有匹配的键

@@ -88,7 +88,7 @@ def display_dashboard_header():
     st.markdown("""
     <div class="dashboard-header">
         <h1>📊 智慧阅卷系统 Dashboard</h1>
-        <p>系统概览 | 批量操作 | 阅卷情况</p>
+        <p>系统概览 | 阅卷情况 |  批量操作</p>
     </div>
     """, unsafe_allow_html=True)
 

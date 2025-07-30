@@ -3,7 +3,7 @@ OCR 与阅卷结果相关操作。
 """
 from __future__ import annotations
 import logging
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 
 from .manager import DatabaseManager
 from . import DB_PATH
@@ -18,6 +18,7 @@ __all__ = [
     "get_ungraded_results",
     "get_results_with_user_info",
     "get_student_completion_status",
+    "get_manual_score_for_student_question",
 ]
 
 logger = logging.getLogger(__name__)
@@ -381,6 +382,41 @@ def get_ungraded_results(exam_id: str) -> List[dict]:
     except Exception as e:
         logger.error(f"查询未评分结果时出错: {e}", exc_info=True)
         return []
+    finally:
+        db.close()
+
+def get_manual_score_for_student_question(exam_id: str, secret_code: str, question_id: int) -> Optional[float]:
+    """
+    获取指定学生指定题目的人工分数
+    
+    Args:
+        exam_id: 考试ID
+        secret_code: 学生密号
+        question_id: 题目ID
+        
+    Returns:
+        人工分数，如果没有则返回None
+    """
+    logger.debug(f"获取学生题目人工分数: E{exam_id}-S{secret_code}-Q{question_id}")
+    
+    sql = '''
+    SELECT SUM(ms.score) 
+    FROM manual_scores ms
+    WHERE ms.exam_id = ? 
+      AND ms.secret_code = ? 
+      AND ms.score_type = 'single'
+      AND ms.question_id LIKE ? || '%'
+    '''
+    
+    db = _get_db()
+    try:
+        result = db.conn.execute(sql, (exam_id, secret_code, str(question_id))).fetchone()
+        score = result[0] if result and result[0] is not None else None
+        logger.debug(f"学生题目人工分数查询结果: {score}")
+        return score
+    except Exception as e:
+        logger.error(f"获取学生题目人工分数失败: E{exam_id}-S{secret_code}-Q{question_id}, 错误: {e}", exc_info=True)
+        return None
     finally:
         db.close()
 

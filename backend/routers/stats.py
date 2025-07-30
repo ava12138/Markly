@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import logging
 from fastapi import APIRouter, HTTPException, Depends
+from utils.text_processor import calculate_dynamic_thresholds
 
 from db import (
     get_system_overview_stats,
     get_exam_detailed_stats,
     get_grading_status_stats,
+    get_total_score_pairs,
+    get_item_score_pairs,
+    list_questions_by_exam,
+    clear_mismatched_results_for_quality_comparison,
 )
 from backend.deps import require_authenticated_user
 from backend.schemas import ExamStatsInfo, SystemOverviewResponse
@@ -255,3 +260,131 @@ async def get_students_by_score_range(
     except Exception as e:
         logger.error(f"获取分数区间学生明细失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取分数区间学生明细失败: {str(e)}") 
+
+@router.get("/quality-comparison/{exam_id}", summary="获取质量对比数据")
+async def get_quality_comparison(
+    exam_id: str,
+    current_user: User = Depends(require_authenticated_user)
+):
+    """
+    获取指定试卷的质量对比数据
+
+    Args:
+        exam_id: 试卷ID
+        current_user: 当前登录用户
+
+    Returns:
+        {
+            "total_comparison": [...],
+            "item_comparison": [...],
+            "stats": {...}
+        }
+    """
+    logger.info(f"用户 {current_user.username} 请求试卷 {exam_id} 的质量对比数据")
+    try:
+        questions = list_questions_by_exam(exam_id)
+        
+        #   动态计算阈值
+        total_threshold, item_thresholds = calculate_dynamic_thresholds(questions)
+        
+        #   获取原始数据
+        total_score_pairs = get_total_score_pairs(exam_id)
+        item_score_pairs = get_item_score_pairs(exam_id)
+
+        #   总分对比
+        total_comparison = []
+        for row in total_score_pairs:
+            manual = row.get("manual_score") or 0
+            ai = row.get("ai_score") or 0
+            diff = abs(manual - ai)
+            if diff == 0:
+                flag = 1
+            elif diff <= total_threshold:
+                flag = 2
+            else:
+                flag = 0
+            total_comparison.append({
+                **row,
+                "compare_flag": flag
+            })
+
+        #   逐题对比
+        item_comparison = []
+        for row in item_score_pairs:
+            manual = row.get("manual_score") or 0
+            ai = row.get("ai_score") or 0
+            diff = abs(manual - ai)
+            
+            # 获取该题的阈值
+            question_id = int(row.get("question_id", 0))
+            item_threshold = item_thresholds.get(question_id, 1.0)  # 默认阈值
+            
+            if diff == 0:
+                flag = 1
+            elif diff <= item_threshold:
+                flag = 2
+            else:
+                flag = 0
+            item_comparison.append({
+                **row,
+                "compare_flag": flag
+            })
+
+        #   统计
+        all_flags = [r["compare_flag"] for r in total_comparison] + [r["compare_flag"] for r in item_comparison]
+        total_count = len(all_flags)
+        match_count = all_flags.count(1)
+        threshold_count = all_flags.count(2)
+        mismatch_count = all_flags.count(0)
+        match_rate = match_count / total_count if total_count else 0.0
+        threshold_rate = threshold_count / total_count if total_count else 0.0
+        mismatch_rate = mismatch_count / total_count if total_count else 0.0
+        stats = {
+            "total_count": total_count,
+            "match_count": match_count,
+            "threshold_count": threshold_count,
+            "mismatch_count": mismatch_count,
+            "match_rate": match_rate,
+            "threshold_rate": threshold_rate,
+            "mismatch_rate": mismatch_rate,
+        }
+
+        return {
+            "total_comparison": total_comparison,
+            "item_comparison": item_comparison,
+            "stats": stats
+        }
+    except Exception as e:
+        logger.error(f"获取试卷 {exam_id} 质量对比数据失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"获取质量对比数据失败: {str(e)}")
+
+
+@router.post("/quality-comparison/{exam_id}/clear-mismatched", summary="清空不一致数据")
+async def clear_mismatched_data(
+    exam_id: str,
+    current_user: User = Depends(require_authenticated_user)
+):
+    """
+    清空质量对比中不一致的数据，以便重新识别和阅卷
+    
+    Args:
+        exam_id: 试卷ID
+        current_user: 当前登录用户
+    
+    Returns:
+        {"affected_count": 受影响的记录数}
+    """
+    logger.info(f"用户 {current_user.username} 请求清空试卷 {exam_id} 的不一致数据")
+    
+    try:
+        affected_count = clear_mismatched_results_for_quality_comparison(exam_id)
+        
+        return {
+            "exam_id": exam_id,
+            "affected_count": affected_count,
+            "message": f"成功清空 {affected_count} 条不一致的记录"
+        }
+        
+    except Exception as e:
+        logger.error(f"清空试卷 {exam_id} 不一致数据失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"清空不一致数据失败: {str(e)}")

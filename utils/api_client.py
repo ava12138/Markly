@@ -171,9 +171,15 @@ class APIClient:
         return response.json()
     
     def get_student_results(self, exam_id: str, student_id: int) -> list:
-        """获取学生所有题目结果列表"""
+        """获取学生所有题目的结果"""
         response = self._request("GET", f"/results/{exam_id}/{student_id}")
         return response.json().get("results", [])
+
+    def get_student_manual_score(self, exam_id: str, secret_code: str, question_id: int) -> Optional[float]:
+        """获取学生题目人工分数"""
+        response = self._request("GET", f"/results/manual-score/{exam_id}/{secret_code}/{question_id}")
+        data = response.json()
+        return data.get("manual_score")
     
     def upsert_ocr_result(
         self,
@@ -246,6 +252,17 @@ class APIClient:
             "PATCH", 
             f"/results/ocr/{exam_id}/{student_id}/{question_id}",
             json=payload
+        )
+        return response.json()
+    
+    def clear_mismatched_data(
+        self,
+        exam_id: str
+    ) -> Dict[str, Any]:
+        """清空质量对比中不一致的数据"""
+        response = self._request(
+            "POST",
+            f"/stats/quality-comparison/{exam_id}/clear-mismatched"
         )
         return response.json()
     
@@ -405,6 +422,11 @@ class APIClient:
             "limit": limit
         }
         response = self._request("GET", f"/stats/students-by-score-range/{exam_id}", params=params)
+        return response.json()
+    
+    def get_quality_comparison(self, exam_id: str) -> Dict[str, Any]:
+        """获取质量对比数据"""
+        response = self._request("GET", f"/stats/quality-comparison/{exam_id}")
         return response.json()
     
     # ==================== 任务控制API ====================
