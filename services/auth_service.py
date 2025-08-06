@@ -7,8 +7,8 @@ import logging
 import streamlit as st
 from typing import Optional, Dict, Any
 from datetime import datetime
-from utils.api_client import api_client
-from utils.token_storage import token_storage
+from services import api_client
+from services.token_service import token_storage
 
 logger = logging.getLogger(__name__)
 

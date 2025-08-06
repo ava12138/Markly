@@ -17,6 +17,7 @@ __all__ = [
     "list_images_by_exam",
     "list_images_by_student",
     "get_student_question_image",
+    "get_student_original_image",
     "insert_image_record",
     "scan_and_insert_images",
     "get_unrecognized_images",
@@ -109,6 +110,46 @@ def get_student_question_image(exam_id: str, secret_code: str, question_id: int)
     
     try:
         row = db.conn.execute(query, (exam_id, secret_code, question_id)).fetchone()
+        
+        if row and row[0] and row[1]:
+            img_root_path = Path(row[0])
+            img_path = row[1]
+            return str(img_root_path / img_path)
+            
+        return None
+    finally:
+        db.close()
+
+
+def get_student_original_image(exam_id: str, secret_code: str) -> str | None:
+    """
+    根据考试ID和学生密号获取原图片路径（密号_b.jpg）。
+    
+    Args:
+        exam_id: 考试ID
+        secret_code: 学生密号
+        
+    Returns:
+        原图片的完整路径，如果未找到返回None
+    """
+    db = _get_db()
+    
+    query = """
+        SELECT
+            e.img_root_path,
+            i.img_path
+        FROM
+            images AS i
+        JOIN
+            students AS s ON i.student_id = s.id
+        JOIN
+            exams AS e ON i.exam_id = e.exam_id
+        WHERE
+            i.exam_id = ? AND s.secret_code = ? AND i.img_type = 'card_b'
+    """
+    
+    try:
+        row = db.conn.execute(query, (exam_id, secret_code)).fetchone()
         
         if row and row[0] and row[1]:
             img_root_path = Path(row[0])
@@ -236,7 +277,8 @@ def scan_and_insert_images(exam_id: str, scan_root_path: Path) -> int:
     # 0232011401_13.jpg -> 密号=0232011401, 题号=13
     # 0232011401_0.jpg -> 密号=0232011401, info
     # 0232011401_a.jpg -> 密号=0232011401, card_a
-    filename_pattern = re.compile(r"(\w+)_(\d+|[ac])\.(jpg|jpeg|png)$", re.IGNORECASE)
+    # 0232011401_b.jpg -> 密号=0232011401, card_b (原图片)
+    filename_pattern = re.compile(r"(\w+)_(\d+|[abc])\.(jpg|jpeg|png)$", re.IGNORECASE)
     
     image_paths = list(scan_root_path.rglob("*.jpg"))
     image_paths.extend(list(scan_root_path.rglob("*.jpeg")))
@@ -275,6 +317,9 @@ def scan_and_insert_images(exam_id: str, scan_root_path: Path) -> int:
             elif qid_str == 'a':
                 question_id = None
                 img_type = "card_a"
+            elif qid_str == 'b':
+                question_id = None
+                img_type = "card_b"
             elif qid_str == 'c':
                 question_id = None
                 img_type = "card_c"

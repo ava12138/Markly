@@ -5,7 +5,7 @@ from typing import List, Dict, Any, Tuple
 from openai import OpenAI
 from dotenv import load_dotenv
 import re
-from utils.text_processor import (
+from utils.text_utils import (
     extract_json_from_string, 
     simple_answer_match, 
     is_blank_answer, 
@@ -42,7 +42,7 @@ class APIGrader(BaseGrader):
         self.client = OpenAI(api_key=api_key, base_url=base_url)
         logger.info(f"API阅卷器初始化完成，使用模型: {self.model_name} at {base_url}")
 
-    def grade_single(self, questions: List[Question], student_answers: List[str], on_progress=None) -> List[Tuple[int, float, str]]:
+    def grade_single(self, questions: List[Question], student_answers: List[str], on_progress=None, task_id: str = None) -> List[Tuple[int, float, str]]:
         """
         目前API阅卷器逐一处理每道题。
         未来可优化为真正的批量请求（如果API支持）。
@@ -51,13 +51,13 @@ class APIGrader(BaseGrader):
         total_questions = len(questions)
         for i, (question, answer) in enumerate(zip(questions, student_answers)):
             st_answer = student_answers[i]
-            st_answer = clean_recognition_text_for_matching(st_answer, question.id)
             logger.info(f"正在阅卷题目 {question.id} ({i+1}/{total_questions})...")
             try:
                 # 根据题目类型选择评分策略
                 if question.question_type == "fill_blank":
                     # 填空题：使用正则匹配
-                    score, rationale = self._grade_fill_blank(question, st_answer)
+                    st_answer_cleaned = clean_recognition_text_for_matching(st_answer, question.id)
+                    score, rationale = self._grade_fill_blank(question, st_answer_cleaned)
                 else:
                     # 新增：先判断空答案
                     if is_blank_answer(st_answer):
@@ -80,7 +80,7 @@ class APIGrader(BaseGrader):
                 
         return results
 
-    def grade_batch_concurrent(self, questions: List[Question], student_answers: List[str], on_progress=None) -> List[Tuple[int, float, str]]:
+    def grade_batch_concurrent(self, questions: List[Question], student_answers: List[str], on_progress=None, task_id: str = None) -> List[Tuple[int, float, str]]:
         """
         并发批量评分接口。对于同一题号的多个学生答案，自动使用多线程并发调用大模型API，极大提升批量阅卷效率。
         保证结果顺序与输入一致，异常自动捕获并返回0分。
@@ -103,10 +103,10 @@ class APIGrader(BaseGrader):
                 logger.warning("阅卷任务被中断，提前退出。")
                 return (idx, (question.id, 0.0, "任务被中断"))
             try:
-                st_answer = clean_recognition_text_for_matching(st_answer, question.id)
                 logger.info(f"[并发] 正在阅卷题目 {question.id} ({idx+1}/{total_questions})...")
                 if question.question_type == "fill_blank":
-                    score, rationale = self._grade_fill_blank(question, st_answer)
+                    st_answer_cleaned = clean_recognition_text_for_matching(st_answer, question.id)
+                    score, rationale = self._grade_fill_blank(question, st_answer_cleaned)
                 else:
                     if is_blank_answer(st_answer):
                         score, rationale = 0.0, "学生未作答或答案为空"
@@ -142,10 +142,8 @@ class APIGrader(BaseGrader):
             logger.info(f"发送API请求到模型: {self.model_name}")
             logger.debug(f"请求内容长度: {len(prompt)} 字符")
             
-            # 从prompt管理类获取system prompt
             from core.prompts import GraderPrompts
             system_prompt = GraderPrompts.get_system_prompt()
-
             response = self.client.chat.completions.create(
                 model=self.model_name,
                 messages=[
@@ -158,12 +156,9 @@ class APIGrader(BaseGrader):
             content = response.choices[0].message.content
             logger.info(f"API响应成功，内容长度: {len(content)} 字符")
             
-            # 记录完整的API响应内容（用于调试）
-            logger.info(f"API响应完整内容: {content}")
-            
             try:
                 result_json = extract_json_from_string(content)
-                logger.info(f"JSON解析成功: {result_json}")
+                logger.info("JSON解析成功")
                 return result_json
             except json.JSONDecodeError as json_error:
                 logger.error(f"JSON解析失败: {json_error}")
@@ -224,13 +219,15 @@ class APIGrader(BaseGrader):
         
         if is_match:
             score = question.score
-            rationale = f"[正则] 答案正确。学生答案{cleaned_answer}与标准答案相符。"
+            rationale = f"答案正确。学生答案{cleaned_answer}与标准答案相符。"
         else:
             score = 0.0
-            rationale = f"[正则] 答案错误。学生答案{cleaned_answer}与标准答案不相符。"
+            rationale = f"答案错误。学生答案{cleaned_answer}与标准答案不相符。"
         logger.info(f"分数{score}，理由{rationale}")
         return score, rationale
 
     def _build_prompt(self, question: Question, student_answer: str) -> str:
         """构建结构化的阅卷提示词，委托给 GraderPrompts 类。"""
-        return GraderPrompts.get_prompt(question, student_answer) 
+        prompt = GraderPrompts.get_prompt(question, student_answer)
+        logger.info(f"prompt: {prompt}")
+        return prompt

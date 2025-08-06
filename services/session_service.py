@@ -7,14 +7,13 @@ import streamlit as st
 import logging
 from typing import Dict, Any, Optional
 from pathlib import Path
-import asyncio  # 新增: 支持并发任务运行
-from functools import partial  # 新增: 为异步任务构造器提供 partial
 
-from utils.api_client import api_client
-from utils.backend_client_async import async_list_exams, async_get_exam_detail  # 新增: 异步客户端
-from utils.file_loader import load_exam_paper
+from services.result_service import ResultService
+from services.api_client import api_client
+from utils.file_utils import load_exam_paper
 from schemas import UIConfig 
-from utils.config_manager import ConfigManager as CfgManager
+from services.config_service import ConfigManager as CfgManager
+
 
 logger = logging.getLogger(__name__)
 
@@ -253,60 +252,31 @@ class SessionManager:
             st.session_state[f"edited_text_{question_id}"] = ""
         return st.session_state.grading_states[question_id]
 
-    @staticmethod
-    def _run_async_tasks(tasks):
-        """在同步上下文中安全运行协程或协程工厂列表。
-
-        支持两种元素形式：
-        1) 已构造好的协程对象
-        2) 零参数 Callable，返回协程对象（推荐）。
-
-        对于第 2 种形式，协程的真正构造将延迟到事件循环内部，
-        避免在无事件循环的线程中初始化 httpx.AsyncClient 等库时抛错。"""
-
-        if not tasks:
-            return []
-
-        async def _gather_inner():
-            coros = [t() if callable(t) else t for t in tasks]  # 延迟构造
-            return await asyncio.gather(*coros)
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-
-        if loop and loop.is_running():
-            # 若已有事件循环，另启新循环以避免冲突
-            new_loop = asyncio.new_event_loop()
-            try:
-                return new_loop.run_until_complete(_gather_inner())
-            finally:
-                new_loop.close()
-        else:
-            return asyncio.run(_gather_inner())
 
     @staticmethod
     def load_available_papers(source: Path) -> Dict[str, Any]:
         """加载可用试卷：优先通过后端 API 获取，如失败则回退到本地 JSON 模板。"""
         papers: Dict[str, Any] = {}
 
-        # 1. 尝试 HTTP API（并发版）
+        # 1. 尝试 HTTP API（异步版）
         try:
-            # ① 并发获取试卷 ID 列表
-            exam_infos = SessionManager._run_async_tasks([async_list_exams])[0]
+            # ① 获取试卷 ID 列表
+            exam_infos = api_client.list_exams()
             if exam_infos:
-                # ② 并发获取每份试卷详情（使用 partial 构造零参可调用）
-                detail_tasks = [partial(async_get_exam_detail, info["exam_id"]) for info in exam_infos]
-                details = SessionManager._run_async_tasks(detail_tasks)
+                # ② 获取每份试卷详情
                 from schemas import ExamPaper
-                for paper_json in details:
-                    papers[paper_json["id"]] = ExamPaper(**paper_json)
+                for info in exam_infos:
+                    try:
+                        paper_json = api_client.get_exam_detail(info["exam_id"])
+                        papers[paper_json["id"]] = ExamPaper(**paper_json)
+                    except Exception as e:
+                        logger.warning(f"获取试卷 {info['exam_id']} 详情失败: {e}")
+                        continue
                 if papers:
-                    logger.info(f"从后端 API 并发加载了 {len(papers)} 套试卷模板")
+                    logger.info(f"从后端 API 加载了 {len(papers)} 套试卷模板")
                     return papers
         except Exception as e:
-            logger.warning(f"通过 API 并发获取试卷列表失败: {e}")
+            logger.warning(f"通过 API 获取试卷列表失败: {e}")
 
         # 2. 回退到 JSON 文件夹（兼容离线模式）
         directory = source
@@ -494,7 +464,7 @@ class SessionManager:
             # 加载人工分数
             if manual_score_key not in st.session_state:
                 try:
-                    manual_score = api_client.get_student_manual_score(exam_id, secret_code, qid)
+                    manual_score = ResultService.get_student_manual_score(exam_id, secret_code, qid)
                     if manual_score is not None:
                         st.session_state[manual_score_key] = manual_score
                 except Exception as e:
@@ -529,3 +499,67 @@ class SessionManager:
         
         logger.debug(f"Cleared {len(keys_to_delete)} session state keys for student {student_id_to_clear}.")
     
+    @staticmethod
+    def get_current_student() -> Optional[dict]:
+        """获取当前选中的学生对象。"""
+        return st.session_state.get("selected_student")
+
+    @staticmethod
+    def set_current_student(student: dict):
+        """设置当前选中的学生对象。"""
+        st.session_state["selected_student"] = student
+
+    @staticmethod
+    def get_current_exam() -> Optional[str]:
+        """获取当前选中的试卷ID。"""
+        return st.session_state.get("selected_exam_id")
+
+    @staticmethod
+    def set_current_exam(exam_id: str):
+        """设置当前选中的试卷ID。"""
+        st.session_state["selected_exam_id"] = exam_id
+
+    @staticmethod
+    def get_score(student_id: int, question_id: int) -> Optional[float]:
+        """获取指定学生某题的AI分数。"""
+        return st.session_state.get(SessionManager.get_score_key(student_id, question_id))
+
+    @staticmethod
+    def set_score(student_id: int, question_id: int, score: float):
+        """设置指定学生某题的AI分数。"""
+        st.session_state[SessionManager.get_score_key(student_id, question_id)] = score
+
+    @staticmethod
+    def get_manual_score(student_id: int, question_id: int) -> Optional[float]:
+        """获取指定学生某题的人工分数。"""
+        return st.session_state.get(SessionManager.get_manual_score_key(student_id, question_id))
+
+    @staticmethod
+    def set_manual_score(student_id: int, question_id: int, score: float):
+        """设置指定学生某题的人工分数。"""
+        st.session_state[SessionManager.get_manual_score_key(student_id, question_id)] = score
+
+    @staticmethod
+    def get_ocr_text(student_id: int, question_id: int) -> Optional[str]:
+        """获取指定学生某题的OCR文本。"""
+        return st.session_state.get(SessionManager.get_editable_ocr_text_key(student_id, question_id))
+
+    @staticmethod
+    def set_ocr_text(student_id: int, question_id: int, text: str):
+        """设置指定学生某题的OCR文本。"""
+        st.session_state[SessionManager.get_editable_ocr_text_key(student_id, question_id)] = text
+
+    @staticmethod
+    def set_comment(student_id: int, question_id: int, comment: str):
+        """设置指定学生某题的AI评语。"""
+        st.session_state[SessionManager.get_comment_key(student_id, question_id)] = comment
+
+    @staticmethod
+    def get_current_exam_id() -> Optional[str]:
+        """获取当前选中的试卷ID。"""
+        return st.session_state.get("selected_exam_id")
+    
+    @staticmethod
+    def get_ocr_text_for_student_question(student_id: int, question_id: int) -> Optional[str]:
+        """获取指定学生某题的OCR文本。"""
+        return st.session_state.get(SessionManager.get_editable_ocr_text_key(student_id, question_id))

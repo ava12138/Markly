@@ -63,7 +63,7 @@ app.include_router(routers.ocr_router)
 app.include_router(routers.grade_router)
 app.include_router(routers.stats_router)
 app.include_router(routers.config_router)
-app.include_router(routers.control_router)
+app.include_router(routers.tasks_router)
 
 @app.get("/", summary="API Root", tags=["通用"])
 def read_root():

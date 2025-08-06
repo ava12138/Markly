@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from dotenv import load_dotenv
 from ui.base_components import BaseUIComponents
-from utils.file_loader import save_exam_paper
+from utils.file_utils import save_exam_paper
 from ui.auth_components import AuthUIComponents as AuthUI
 # --- 初始化与导入 ---
 # 首先加载环境变量
@@ -15,11 +15,11 @@ load_dotenv(project_root / ".env")
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from utils.auth_manager import auth_manager
-from utils.session_manager import SessionManager
+from services.auth_service import auth_manager
+from services.session_service import SessionManager
 from ui.paper_input_components import PaperInputUIComponents as PaperInputUI
 from schemas import ExamPaper
-from utils.api_client import api_client
+from services import RecognitionService, ExamService
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -28,7 +28,10 @@ logger = logging.getLogger(__name__)
 SessionManager.initialize_base_session_state(project_root)
 SessionManager.initialize_paper_input_page_state()
 
-st.set_page_config(page_title="试卷与答案录入", layout="wide")
+st.set_page_config(
+    page_title="试卷与答案录入", 
+    layout="wide", 
+    page_icon="📝")
 BaseUIComponents._apply_custom_css()
 
 missing_vars = st.session_state.config_manager.get_missing_vars()
@@ -69,7 +72,7 @@ def handle_save(form_data: dict):
 
     # 1. 保存到后端数据库
     try:
-        api_client.create_exam(exam_paper, img_root_path)
+        ExamService.create_exam(exam_paper, img_root_path)
         logger.info(f"试卷模板已成功通过API保存至数据库 (ID={paper_id})")
         api_saved = True
     except Exception as e:
@@ -97,7 +100,9 @@ def handle_save(form_data: dict):
         return # 全部失败则终止
 
     # 4. 成功后刷新状态
-    SessionManager.load_available_papers(force_reload=True)
+    # 清除缓存以强制重新加载
+    if 'available_papers' in st.session_state:
+        del st.session_state.available_papers
     SessionManager.reset_paper_input_state()
     st.rerun()
 
@@ -109,14 +114,13 @@ def display_paper_input_page():
 
     # 侧边栏
     ocr_mode, req_paper_ocr, req_answer_ocr = PaperInputUI.create_paper_input_sidebar()
-    # 显示用户信息和登出按钮
-    AuthUI.show_user_info_topbar()
+    # 显示统一的用户信息栏
+    AuthUI.show_unified_user_info_bar()
     if req_paper_ocr and st.session_state.paper_image:
         with st.spinner("正在识别试卷..."):
             try:
-                st.session_state.ocr_text_paper = api_client.ocr(
+                st.session_state.ocr_text_paper = RecognitionService.ocr_single_image(
                     st.session_state.paper_image.getvalue(),
-                    exam_id="draft", student_id=0, question_id=0,
                     mode=ocr_mode, question_type="subjective",
                 )
             except Exception as e:
@@ -125,9 +129,8 @@ def display_paper_input_page():
     if req_answer_ocr and st.session_state.answer_image:
         with st.spinner("正在识别答案..."):
             try:
-                st.session_state.ocr_text_answer = api_client.ocr(
+                st.session_state.ocr_text_answer = RecognitionService.ocr_single_image(
                     st.session_state.answer_image.getvalue(),
-                    exam_id="draft", student_id=0, question_id=1,
                     mode=ocr_mode, question_type="subjective",
                 )
             except Exception as e:

@@ -9,22 +9,26 @@ alwaysApply: false
 
 ```
 智慧阅卷系统 (XM)
+├── 🌐 Pages层 (pages/)     # Streamlit页面路由层
 ├── 📱 UI层 (ui/)           # Streamlit界面组件层
-├── 🌐 Pages层 (pages/)     # Streamlit页面路由层  
+├── 🔌 Services层 (services/) # 前端业务逻辑编排层
 ├── 🔌 Backend层 (backend/) # FastAPI REST服务层
-├── 🧠 Core层 (core/)       # 核心业务逻辑层
+├── 🧠 Core层 (core/)       # 核心底层服务层
 ├── 🛠️ Utils层 (utils/)     # 通用工具和管理层
-├── 📋 Scripts层 (scripts/) # 命令行工具和启动脚本层
-└── 🖼️ Assets层 (input_images/, results/) # 资源文件层
+└── 📋 Scripts层 (scripts/) # 命令行工具和启动脚本层
 ```
 
 ## 核心架构原则
 
 ### 1. 严格分层架构 - 由上到下单向依赖
 ```
-UI层 ←→ Backend层 (前后端分离)
+Pages层 → UI层 (页面调用UI组件)
 ↓         ↓
-Utils层 ← Core层 (核心业务)
+UI层 → Services层 (UI组件调用业务服务)
+↓         ↓
+Services层 → Backend层 (业务服务调用后端API)
+↓         ↓
+Utils层 ← Core层 (核心底层服务)
 ↓         ↓
 Data层 ← Scripts层
 ```

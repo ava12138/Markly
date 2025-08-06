@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
-from typing import List
+import os
+from fastapi import APIRouter, HTTPException, BackgroundTasks
+from typing import List, Dict, Any
 
 from db import upsert_grade_result, get_exam_paper, get_ungraded_results, batch_update_students_total_score
 from backend.schemas import (
     GradeResponse, GradeItem, GradeRequest, UpsertGradeRequest,
-    BatchGradeUngradedRequest, BatchGradeUngradedResponse
+    BatchGradeUngradedRequest, TaskStartResponse
 )
 from core.graders import perform_grade
+from core.task_manager import task_manager
 from schemas import GradeResult
 import logging
 
@@ -45,20 +47,22 @@ async def grade_questions(req: GradeRequest):
 
     return GradeResponse(results=resp_items)
 
-@router.post("/batch", response_model=BatchGradeUngradedResponse, summary="批量处理未评分数据")
-async def batch_grade_ungraded(req: BatchGradeUngradedRequest):
+@router.post("/batch", response_model=TaskStartResponse, summary="批量处理未评分数据")
+async def batch_grade_ungraded(
+    req: BatchGradeUngradedRequest,
+    background_tasks: BackgroundTasks
+):
     """
-    批量处理指定考试的所有未评分数据。
-    优化：将所有未评分作答按20个为一批送入评分，评分后立即保存到数据库，避免内存积压。
-    这是专门为大规模阅卷场景设计的接口：
-    1. 自动获取所有未评分的数据
-    2. 按20个为一批评分并保存，保证即阅卷即保存
-    3. 保留异常处理和统计逻辑
+    异步批量处理指定考试的所有未评分数据。
+    立即返回任务ID，实际处理在后台进行。
     Args:
         req: 包含考试ID、评分模式和用户ID的请求
+        background_tasks: FastAPI后台任务管理器
     Returns:
-        批量处理结果，包含成功/失败统计和详细结果
+        立即返回任务ID，实际处理在后台进行
     """
+    logger.info(f"开始异步批量评分任务: 考试ID={req.exam_id}, 模式={req.mode}")
+    
     # 1. 获取试卷信息
     paper = get_exam_paper(req.exam_id)
     if not paper:
@@ -67,114 +71,42 @@ async def batch_grade_ungraded(req: BatchGradeUngradedRequest):
     # 2. 获取未评分数据
     ungraded_data = get_ungraded_results(req.exam_id)
     if not ungraded_data:
-        return BatchGradeUngradedResponse(
-            total_processed=0,
-            success_count=0,
-            failed_count=0,
-            results=[],
-            errors=["没有找到未评分的数据"]
+        return TaskStartResponse(
+            task_id="",
+            status="no_data",
+            message="没有找到未评分的数据"
         )
     
-    # 3. 构建 question_id 到 question 对象的映射
-    question_map = {q.id: q for q in paper.questions}
+    # 3. 创建任务 - 立即创建，不等待数据计算
+    task_id = task_manager.create_task(
+        task_type="grade_batch",
+        total_items=len(ungraded_data),  # 直接设置正确的总数
+        user_id=req.user_id,
+        exam_id=req.exam_id,
+        parameters={
+            "mode": req.mode,
+            "batch_size": int(os.getenv("GRADE_BATCH_SIZE", "20"))
+        }
+    )
     
-    # 4. 将所有未评分作答打平成大列表，按20个为一批处理
-    all_results = []
-    all_errors = []
-    success_count = 0
-    failed_count = 0
-    batch = []
-    for item in ungraded_data:
-        batch.append(item)
-        if len(batch) == 20:
-            try:
-                # 组装本批次的题目对象和答案
-                questions = []
-                answers = []
-                valid_indices = []
-                for idx, b in enumerate(batch):
-                    qobj = question_map.get(b["question_id"])
-                    if qobj:
-                        questions.append(qobj)
-                        answers.append(b["recognized_text"])
-                        valid_indices.append(idx)
-                    else:
-                        all_errors.append(f"题目 {b['question_id']} 不在试卷中")
-                        failed_count += 1
-                if questions:
-                    grade_results = perform_grade(questions, answers, req.mode, use_concurrent=True)
-                    for i, gr in enumerate(grade_results):
-                        bidx = valid_indices[i]
-                        bitem = batch[bidx]
-                        result = GradeResult(
-                            exam_id=req.exam_id,
-                            student_id=bitem["student_id"],
-                            question_id=bitem["question_id"],
-                            score=gr.score,
-                            grader_comment=gr.grader_comment
-                        )
-                        upsert_grade_result(result, user_id=req.user_id)
-                        all_results.append(GradeItem(
-                            question_id=bitem["question_id"],
-                            score=gr.score,
-                            grader_comment=gr.grader_comment
-                        ))
-                        success_count += 1
-                        logger.info(f"成功处理批次: {success_count} 条")
-
-            except Exception as e:
-                logger.error(f"处理批次时出错: {str(e)}")
-                all_errors.append(f"处理批次时出错: {str(e)}")
-                failed_count += len(batch)
-            batch = []
-    # 处理剩余不足20个的
-    if batch:
-        try:
-            questions = []
-            answers = []
-            valid_indices = []
-            for idx, b in enumerate(batch):
-                qobj = question_map.get(b["question_id"])
-                if qobj:
-                    questions.append(qobj)
-                    answers.append(b["recognized_text"])
-                    valid_indices.append(idx)
-                else:
-                    all_errors.append(f"题目 {b['question_id']} 不在试卷中")
-                    failed_count += 1
-            if questions:
-                grade_results = perform_grade(questions, answers, req.mode, use_concurrent=True)
-                for i, gr in enumerate(grade_results):
-                    bidx = valid_indices[i]
-                    bitem = batch[bidx]
-                    result = GradeResult(
-                        exam_id=req.exam_id,
-                        student_id=bitem["student_id"],
-                        question_id=bitem["question_id"],
-                        score=gr.score,
-                        grader_comment=gr.grader_comment
-                    )
-                    upsert_grade_result(result, user_id=req.user_id)
-                    all_results.append(GradeItem(
-                        question_id=bitem["question_id"],
-                        score=gr.score,
-                        grader_comment=gr.grader_comment
-                    ))
-                    success_count += 1
-        except Exception as e:
-            logger.error(f"处理批次时出错: {str(e)}")
-            all_errors.append(f"处理批次时出错: {str(e)}")
-            failed_count += len(batch)
-
-    logger.info(f"处理批次完成: 成功 {success_count} 条, 失败 {failed_count} 条")
-    # 5. 更新学生总分
-    batch_update_students_total_score(req.exam_id)
-    return BatchGradeUngradedResponse(
-        total_processed=len(ungraded_data),
-        success_count=success_count,
-        failed_count=failed_count,
-        results=all_results,
-        errors=all_errors
+    # 4. 启动后台任务
+    background_tasks.add_task(
+        _process_grade_batch_async,
+        task_id=task_id,
+        ungraded_data=ungraded_data,
+        paper=paper,
+        exam_id=req.exam_id,
+        mode=req.mode,
+        user_id=req.user_id
+    )
+    
+    # 5. 立即返回，不等待后台任务启动
+    logger.info(f"异步批量评分任务已启动: task_id={task_id}")
+    
+    return TaskStartResponse(
+        task_id=task_id,
+        status="started",
+        message="任务已启动，请通过task_id查询进度"
     )
 
 @router.put("/", response_model=GradeResponse, summary="保存评分结果")
@@ -201,3 +133,159 @@ async def upsert_grade_result_endpoint(req: UpsertGradeRequest):
             raise HTTPException(status_code=500, detail=f"写入阅卷结果失败: {exc}")
             
     return GradeResponse(results=resp_items)
+
+
+@router.get("/progress/{task_id}", summary="获取批量评分进度")
+async def get_grade_progress(task_id: str):
+    """获取批量评分处理的进度信息"""
+    progress = task_manager.get_progress(task_id)
+    if not progress:
+        raise HTTPException(status_code=404, detail="未找到该任务")
+    return progress
+
+
+async def _process_grade_batch_async(
+    task_id: str,
+    ungraded_data: List[Dict[str, Any]],
+    paper,
+    exam_id: str,
+    mode: str,
+    user_id: int
+):
+    """
+    异步处理评分批量任务
+    
+    Args:
+        task_id: 任务ID
+        ungraded_data: 未评分数据列表
+        paper: 试卷对象
+        exam_id: 考试ID
+        mode: 评分模式
+        user_id: 用户ID
+    """
+    try:
+        # 启动任务（总数已在创建时设置）
+        task_manager.start_task(task_id)
+        
+        # 构建 question_id 到 question 对象的映射
+        question_map = {q.id: q for q in paper.questions}
+        
+        # 配置参数
+        BATCH_SIZE = int(os.getenv("GRADE_BATCH_SIZE", "20"))
+        
+        # 批量处理
+        all_results = []
+        all_errors = []
+        success_count = 0
+        failed_count = 0
+        batch = []
+        
+        for item in ungraded_data:
+            # 检查任务是否被取消
+            if task_manager.is_cancelled(task_id):
+                logger.info(f"任务 {task_id} 被取消")
+                return
+            
+            batch.append(item)
+            if len(batch) == BATCH_SIZE:
+                try:
+                    # 组装本批次的题目对象和答案
+                    questions = []
+                    answers = []
+                    valid_indices = []
+                    for idx, b in enumerate(batch):
+                        qobj = question_map.get(b["question_id"])
+                        if qobj:
+                            questions.append(qobj)
+                            answers.append(b["recognized_text"])
+                            valid_indices.append(idx)
+                        else:
+                            all_errors.append(f"题目 {b['question_id']} 不在试卷中")
+                            failed_count += 1
+                    
+                    if questions:
+                        grade_results = perform_grade(questions, answers, mode, use_concurrent=True, task_id=task_id)
+                        for i, gr in enumerate(grade_results):
+                            bidx = valid_indices[i]
+                            bitem = batch[bidx]
+                            result = GradeResult(
+                                exam_id=exam_id,
+                                student_id=bitem["student_id"],
+                                question_id=bitem["question_id"],
+                                score=gr.score,
+                                grader_comment=gr.grader_comment
+                            )
+                            upsert_grade_result(result, user_id=user_id)
+                            all_results.append(GradeItem(
+                                question_id=bitem["question_id"],
+                                score=gr.score,
+                                grader_comment=gr.grader_comment
+                            ))
+                            success_count += 1
+                        
+                        logger.info(f"成功处理批次: {success_count} 条")
+                    
+                    # 更新进度
+                    task_manager.update_progress(task_id, len(batch), success_count, failed_count)
+                    
+                except Exception as e:
+                    logger.error(f"处理批次时出错: {str(e)}")
+                    all_errors.append(f"处理批次时出错: {str(e)}")
+                    failed_count += len(batch)
+                    task_manager.update_progress(task_id, len(batch), 0, len(batch))
+                batch = []
+        
+        # 处理剩余不足BATCH_SIZE的
+        if batch:
+            try:
+                questions = []
+                answers = []
+                valid_indices = []
+                for idx, b in enumerate(batch):
+                    qobj = question_map.get(b["question_id"])
+                    if qobj:
+                        questions.append(qobj)
+                        answers.append(b["recognized_text"])
+                        valid_indices.append(idx)
+                    else:
+                        all_errors.append(f"题目 {b['question_id']} 不在试卷中")
+                        failed_count += 1
+                
+                if questions:
+                    grade_results = perform_grade(questions, answers, mode, use_concurrent=True, task_id=task_id)
+                    for i, gr in enumerate(grade_results):
+                        bidx = valid_indices[i]
+                        bitem = batch[bidx]
+                        result = GradeResult(
+                            exam_id=exam_id,
+                            student_id=bitem["student_id"],
+                            question_id=bitem["question_id"],
+                            score=gr.score,
+                            grader_comment=gr.grader_comment
+                        )
+                        upsert_grade_result(result, user_id=user_id)
+                        all_results.append(GradeItem(
+                            question_id=bitem["question_id"],
+                            score=gr.score,
+                            grader_comment=gr.grader_comment
+                        ))
+                        success_count += 1
+                    
+                    # 更新进度
+                    task_manager.update_progress(task_id, len(batch), success_count, failed_count)
+                    
+            except Exception as e:
+                logger.error(f"处理最后批次时出错: {str(e)}")
+                all_errors.append(f"处理最后批次时出错: {str(e)}")
+                failed_count += len(batch)
+                task_manager.update_progress(task_id, len(batch), 0, len(batch))
+
+        logger.info(f"异步批量评分完成: task_id={task_id}, 成功 {success_count} 条, 失败 {failed_count} 条")
+        
+        # 更新学生总分
+        batch_update_students_total_score(exam_id)
+        
+    except Exception as e:
+        error_msg = f"异步批量评分任务失败: {str(e)}"
+        logger.error(error_msg)
+        task_manager.mark_task_failed(task_id, error_msg)

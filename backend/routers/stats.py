@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 from fastapi import APIRouter, HTTPException, Depends
-from utils.text_processor import calculate_dynamic_thresholds
+from utils.text_utils import calculate_dynamic_thresholds
+from typing import Optional
 
 from db import (
     get_system_overview_stats,
@@ -11,10 +12,16 @@ from db import (
     get_total_score_pairs,
     get_item_score_pairs,
     list_questions_by_exam,
-    clear_mismatched_results_for_quality_comparison,
 )
 from backend.deps import require_authenticated_user
-from backend.schemas import ExamStatsInfo, SystemOverviewResponse
+from backend.schemas import (
+    ExamStatsInfo, 
+    SystemOverviewResponse,
+    GradingStatusResponse,
+    QualityComparisonResponse,
+    ClearMismatchedResponse,
+    StudentsByScoreRangeResponse
+)
 from schemas import User
 
 logger = logging.getLogger(__name__)
@@ -138,7 +145,7 @@ async def get_exam_stats(
         raise HTTPException(status_code=500, detail=f"获取试卷统计信息失败: {str(e)}")
 
 
-@router.get("/grading-status/{exam_id}", summary="获取试卷阅卷情况统计")
+@router.get("/grading-status/{exam_id}", response_model=GradingStatusResponse, summary="获取试卷阅卷情况统计")
 async def get_grading_status(
     exam_id: str,
     current_user: User = Depends(require_authenticated_user)
@@ -150,7 +157,7 @@ async def get_grading_status(
         exam_id: 试卷ID
         
     Returns:
-        包含分数分布、平均分、及格率等统计信息的字典
+        包含分数分布、平均分、及格率等统计信息的标准化响应
     """
     logger.info(f"用户 {current_user.username} 请求试卷 {exam_id} 的阅卷情况统计")
     try:
@@ -167,23 +174,42 @@ async def get_grading_status(
         total_scores = [stu["total_score"] for stu in students]
         # 已评分学生数：只要有评分（哪怕为0分）都算已评分
         graded_student_count = sum(1 for stu in students if len(stu["scores"]) > 0)
-        # 分数分布统计（最多6个区间，区间宽度自适应，最后一块右端为满分）
+        # 分数分布统计（0分单独一个区间，其他分数按区间划分）
         import math
         max_bins = 6
-        interval_count = min(max_bins, total_score if total_score > 0 else 1)
-        interval_size = math.ceil(total_score / interval_count) if interval_count > 0 else 1
+        # 统计0分学生数
+        zero_score_count = sum(1 for s in total_scores if s == 0)
+        # 非0分学生
+        non_zero_scores = [s for s in total_scores if s > 0]
+        
         score_distribution = []
-        for i in range(interval_count):
-            start_score = i * interval_size
-            # 最后一块右端强制为满分
-            end_score = total_score if i == interval_count - 1 else (i + 1) * interval_size - 1
-            count = sum(1 for s in total_scores if start_score <= s <= end_score)
-            if count > 0:
-                score_distribution.append({
-                    "range": f"{start_score}-{end_score}",
-                    "count": count,
-                    "percentage": round(count / student_count * 100, 1) if student_count > 0 else 0
-                })
+        
+        # 添加0分区间
+        if zero_score_count > 0:
+            score_distribution.append({
+                "range": "0",
+                "count": zero_score_count,
+                "percentage": round(zero_score_count / student_count * 100, 1) if student_count > 0 else 0
+            })
+        
+        # 处理非0分区间
+        if non_zero_scores:
+            # 使用试卷总分来划分区间，而不是学生实际最高分
+            interval_count = min(max_bins - 1, total_score)  # 减去0分区间，最多5个有分区间
+            if interval_count > 0:
+                interval_size = math.ceil(total_score / interval_count)
+                
+                for i in range(interval_count):
+                    start_score = i * interval_size + 1  # 从1开始
+                    # 最后一个区间到试卷总分
+                    end_score = total_score if i == interval_count - 1 else (i + 1) * interval_size
+                    count = sum(1 for s in non_zero_scores if start_score <= s <= end_score)
+                    if count > 0:
+                        score_distribution.append({
+                            "range": f"{start_score}-{end_score}",
+                            "count": count,
+                            "percentage": round(count / student_count * 100, 1) if student_count > 0 else 0
+                        })
         # 平均分、最高分、最低分
         if total_scores:
             avg_score = sum(total_scores) / len(total_scores)
@@ -214,26 +240,25 @@ async def get_grading_status(
                     "graded_count": len(scores)
                 })
         question_difficulty = sorted(question_difficulty, key=lambda x: x["question_id"])
-        # 返回结构
-        stats = {
-            "exam_id": exam_id,
-            "exam_name": raw.get("exam_name", ""),
-            "total_score": total_score,
-            "student_count": student_count,
-            "graded_student_count": graded_student_count,
-            "grading_completion_rate": round(graded_student_count / student_count * 100, 1) if student_count > 0 else 0,
-            "avg_score": round(avg_score, 2),
-            "max_score": round(max_score, 2),
-            "min_score": round(min_score, 2),
-            "graded_count": len(total_scores),
-            "pass_threshold": pass_threshold,
-            "pass_count": pass_count,
-            "pass_rate": round(pass_count / student_count * 100, 1) if student_count > 0 else 0,
-            "score_distribution": score_distribution,
-            "top_students": top_students,
-            "question_difficulty": question_difficulty
-        }
-        return stats
+        
+        return GradingStatusResponse(
+            exam_id=exam_id,
+            exam_name=raw.get("exam_name", ""),
+            total_score=total_score,
+            student_count=student_count,
+            graded_student_count=graded_student_count,
+            grading_completion_rate=round(graded_student_count / student_count * 100, 1) if student_count > 0 else 0,
+            avg_score=round(avg_score, 2),
+            max_score=round(max_score, 2),
+            min_score=round(min_score, 2),
+            graded_count=len(total_scores),
+            pass_threshold=pass_threshold,
+            pass_count=pass_count,
+            pass_rate=round(pass_count / student_count * 100, 1) if student_count > 0 else 0,
+            score_distribution=score_distribution,
+            top_students=top_students,
+            question_difficulty=question_difficulty
+        )
     except HTTPException:
         raise
     except Exception as e:
@@ -241,7 +266,7 @@ async def get_grading_status(
         raise HTTPException(status_code=500, detail=f"获取阅卷情况统计失败: {str(e)}")
 
 
-@router.get("/students-by-score-range/{exam_id}", summary="获取分数区间学生明细")
+@router.get("/students-by-score-range/{exam_id}", response_model=StudentsByScoreRangeResponse, summary="获取分数区间学生明细")
 async def get_students_by_score_range(
     exam_id: str,
     min_score: float,
@@ -256,12 +281,12 @@ async def get_students_by_score_range(
     from db import get_students_by_score_range
     try:
         result = get_students_by_score_range(exam_id, min_score, max_score, offset, limit)
-        return result
+        return StudentsByScoreRangeResponse(**result)
     except Exception as e:
         logger.error(f"获取分数区间学生明细失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取分数区间学生明细失败: {str(e)}") 
 
-@router.get("/quality-comparison/{exam_id}", summary="获取质量对比数据")
+@router.get("/quality-comparison/{exam_id}", response_model=QualityComparisonResponse, summary="获取质量对比数据")
 async def get_quality_comparison(
     exam_id: str,
     current_user: User = Depends(require_authenticated_user)
@@ -274,11 +299,7 @@ async def get_quality_comparison(
         current_user: 当前登录用户
 
     Returns:
-        {
-            "total_comparison": [...],
-            "item_comparison": [...],
-            "stats": {...}
-        }
+        标准化的质量对比数据响应
     """
     logger.info(f"用户 {current_user.username} 请求试卷 {exam_id} 的质量对比数据")
     try:
@@ -293,16 +314,22 @@ async def get_quality_comparison(
 
         #   总分对比
         total_comparison = []
+        anomaly_count_total = 0
         for row in total_score_pairs:
             manual = row.get("manual_score") or 0
             ai = row.get("ai_score") or 0
             diff = abs(manual - ai)
-            if diff == 0:
-                flag = 1
+            
+            # 判断异常情况：人工0分但AI有分
+            if manual == 0 and ai > 0:
+                flag = 3  # 异常
+                anomaly_count_total += 1
+            elif diff == 0:
+                flag = 1  # 一致
             elif diff <= total_threshold:
-                flag = 2
+                flag = 2  # 阈值内
             else:
-                flag = 0
+                flag = 0  # 不一致
             total_comparison.append({
                 **row,
                 "compare_flag": flag
@@ -310,6 +337,7 @@ async def get_quality_comparison(
 
         #   逐题对比
         item_comparison = []
+        anomaly_count_item = 0
         for row in item_score_pairs:
             manual = row.get("manual_score") or 0
             ai = row.get("ai_score") or 0
@@ -319,16 +347,22 @@ async def get_quality_comparison(
             question_id = int(row.get("question_id", 0))
             item_threshold = item_thresholds.get(question_id, 1.0)  # 默认阈值
             
-            if diff == 0:
-                flag = 1
+            # 判断异常情况：人工0分但AI有分
+            if manual == 0 and ai > 0:
+                flag = 3  # 异常
+                anomaly_count_item += 1
+            elif diff == 0:
+                flag = 1  # 一致
             elif diff <= item_threshold:
-                flag = 2
+                flag = 2  # 阈值内
             else:
-                flag = 0
+                flag = 0  # 不一致
             item_comparison.append({
                 **row,
                 "compare_flag": flag
             })
+
+        logger.info(f"质检对比统计: 总分异常={anomaly_count_total}, 逐题异常={anomaly_count_item}")
 
         #   统计
         all_flags = [r["compare_flag"] for r in total_comparison] + [r["compare_flag"] for r in item_comparison]
@@ -336,32 +370,39 @@ async def get_quality_comparison(
         match_count = all_flags.count(1)
         threshold_count = all_flags.count(2)
         mismatch_count = all_flags.count(0)
+        anomaly_count = all_flags.count(3)
         match_rate = match_count / total_count if total_count else 0.0
         threshold_rate = threshold_count / total_count if total_count else 0.0
         mismatch_rate = mismatch_count / total_count if total_count else 0.0
+        anomaly_rate = anomaly_count / total_count if total_count else 0.0
         stats = {
             "total_count": total_count,
             "match_count": match_count,
             "threshold_count": threshold_count,
             "mismatch_count": mismatch_count,
+            "anomaly_count": anomaly_count,
             "match_rate": match_rate,
             "threshold_rate": threshold_rate,
             "mismatch_rate": mismatch_rate,
+            "anomaly_rate": anomaly_rate,
         }
 
-        return {
-            "total_comparison": total_comparison,
-            "item_comparison": item_comparison,
-            "stats": stats
-        }
+        return QualityComparisonResponse(
+            total_comparison=total_comparison,
+            item_comparison=item_comparison,
+            stats=stats
+        )
     except Exception as e:
         logger.error(f"获取试卷 {exam_id} 质量对比数据失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取质量对比数据失败: {str(e)}")
 
 
-@router.post("/quality-comparison/{exam_id}/clear-mismatched", summary="清空不一致数据")
+@router.post("/quality-comparison/{exam_id}/clear-mismatched", response_model=ClearMismatchedResponse, summary="清空不一致数据")
 async def clear_mismatched_data(
     exam_id: str,
+    question_id: Optional[int] = None,
+    compare_flag: Optional[int] = None,
+    clear_recognition: bool = False,
     current_user: User = Depends(require_authenticated_user)
 ):
     """
@@ -369,21 +410,38 @@ async def clear_mismatched_data(
     
     Args:
         exam_id: 试卷ID
+        question_id: 题号筛选（可选）
+        compare_flag: 比对结果筛选（可选，0=不一致，1=一致，2=阈值内）
+        clear_recognition: 是否同时清除识别内容（可选，默认False）
         current_user: 当前登录用户
     
     Returns:
-        {"affected_count": 受影响的记录数}
+        标准化的清空结果响应
     """
-    logger.info(f"用户 {current_user.username} 请求清空试卷 {exam_id} 的不一致数据")
+    logger.info(f"用户 {current_user.username} 请求清空试卷 {exam_id} 的不一致数据，筛选条件: question_id={question_id}, compare_flag={compare_flag}, clear_recognition={clear_recognition}")
     
     try:
-        affected_count = clear_mismatched_results_for_quality_comparison(exam_id)
+        # 如果有筛选条件，使用新的带筛选条件的清理函数
+        if question_id is not None or compare_flag is not None or clear_recognition:
+            from db.misc_repo import clear_mismatched_results_with_filters
+            affected_count = clear_mismatched_results_with_filters(
+                exam_id, question_id, compare_flag, clear_recognition
+            )
+        else:
+            # 保持原有行为，清理所有不一致数据
+            from db.misc_repo import clear_mismatched_results_for_quality_comparison
+            affected_count = clear_mismatched_results_for_quality_comparison(exam_id, clear_recognition)
         
-        return {
-            "exam_id": exam_id,
-            "affected_count": affected_count,
-            "message": f"成功清空 {affected_count} 条不一致的记录"
-        }
+        return ClearMismatchedResponse(
+            exam_id=exam_id,
+            affected_count=affected_count,
+            message=f"成功清空 {affected_count} 条不一致的记录",
+            filters={
+                "question_id": question_id,
+                "compare_flag": compare_flag,
+                "clear_recognition": clear_recognition
+            }
+        )
         
     except Exception as e:
         logger.error(f"清空试卷 {exam_id} 不一致数据失败: {e}", exc_info=True)

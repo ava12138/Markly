@@ -43,7 +43,6 @@ def calculate_dynamic_thresholds(questions: List[Question]) -> Tuple[float, Dict
         
         item_thresholds[question_id] = threshold
     
-    logger.info(f"动态阈值计算完成: 总分阈值={total_threshold:.1f}, 主观题数量={subjective_count}")
     
     return total_threshold, item_thresholds
 
@@ -217,27 +216,37 @@ def extract_json_from_string(text: str) -> Dict[str, Any]:
             # 如果失败，尝试修复转义问题
             fixed = json_str
             
-            # 在rationale字段值中修复反斜杠转义
-            # 查找 "rationale": "..." 部分，注意处理可能的换行和转义字符
-            pattern = r'"rationale":\s*"((?:[^"\\]|\\.)*)(?:"|\Z)'
+            # 修复LaTeX公式中的反斜杠转义
+            # 将 \x（其中x不是有效的JSON转义字符）替换为 \\x
+            # JSON的有效转义字符: \\ \" \/ \b \f \n \r \t \uXXXX
+            # 注意：这里需要更精确的处理，避免破坏已有的正确转义
             
-            def fix_rationale(match):
-                rationale_value = match.group(1)
-                # 修复LaTeX公式中的反斜杠
-                # 将 \x（其中x不是有效的JSON转义字符）替换为 \\x
-                # JSON的有效转义字符: \\ \" \/ \b \f \n \r \t \uXXXX
-                fixed_value = re.sub(r'\\(?![\\"/bfnrtu])', r'\\\\', rationale_value)
-                return f'"rationale": "{fixed_value}"'
+            # 先处理LaTeX命令中的反斜杠
+            # 匹配LaTeX命令，如 \begin, \frac, \ln 等
+            latex_pattern = r'\\([a-zA-Z]+)'
+            def fix_latex_command(match):
+                command = match.group(1)
+                # 对于LaTeX命令，需要双反斜杠
+                return f'\\\\{command}'
             
-            fixed = re.sub(pattern, fix_rationale, fixed, flags=re.DOTALL)
+            fixed = re.sub(latex_pattern, fix_latex_command, fixed)
             
             try:
                 json.loads(fixed)
                 logger.debug("JSON转义修复成功")
                 return fixed
-            except json.JSONDecodeError:
-                logger.debug("JSON转义修复失败，返回原始字符串")
-                return json_str
+            except json.JSONDecodeError as e:
+                logger.debug(f"JSON转义修复失败: {e}")
+                # 如果还是失败，尝试更激进的修复
+                try:
+                    # 将所有反斜杠都转义（除了已经是双反斜杠的）
+                    aggressive_fixed = re.sub(r'(?<!\\)\\(?!\\)', r'\\\\', fixed)
+                    json.loads(aggressive_fixed)
+                    logger.debug("激进JSON转义修复成功")
+                    return aggressive_fixed
+                except json.JSONDecodeError:
+                    logger.debug("激进JSON转义修复也失败，返回原始字符串")
+                    return json_str
     
     # 策略1: 查找 ```json ... ``` 代码块（改进的正则表达式）
     pattern = r"```json\s*(.*?)\s*```"
@@ -328,6 +337,34 @@ def extract_json_from_string(text: str) -> Dict[str, Any]:
     except json.JSONDecodeError as e:
         logger.debug(f"清理后解析失败: {e}")
     
+    # 策略5: 处理可能的编码和格式问题
+    try:
+        logger.debug("尝试处理编码和格式问题")
+        # 移除可能的BOM和不可见字符
+        cleaned_text = text.strip()
+        # 移除BOM
+        if cleaned_text.startswith('\ufeff'):
+            cleaned_text = cleaned_text[1:]
+        # 移除其他可能的不可见字符
+        cleaned_text = re.sub(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', '', cleaned_text)
+        
+        # 尝试直接解析
+        return json.loads(cleaned_text)
+    except json.JSONDecodeError as e:
+        logger.debug(f"编码处理解析失败: {e}")
+    
+    # 策略6: 尝试修复LaTeX公式中的特殊字符
+    try:
+        logger.debug("尝试修复LaTeX公式中的特殊字符")
+        cleaned_text = text.strip()
+        # 修复LaTeX公式中的反斜杠，但保留JSON转义字符
+        # 将 \x（其中x不是有效的JSON转义字符）替换为 \\x
+        cleaned_text = re.sub(r'\\(?![\\"/bfnrtu])', r'\\\\', cleaned_text)
+        
+        return json.loads(cleaned_text)
+    except json.JSONDecodeError as e:
+        logger.debug(f"LaTeX修复解析失败: {e}")
+    
     # 所有策略都失败了
     logger.error(f"所有JSON解析策略都失败了")
     logger.error(f"原始文本前300字符: {repr(text[:300])}")
@@ -349,7 +386,7 @@ def clean_recognition_text_for_matching(text: str, question_id: int) -> str:
     # 移除复杂的题目前缀格式，包括：
     question_patterns = [
         rf"^[一二三四五六七八九十]+、[^0-9]*{question_id}[\.、。]\s*",
-        rf"^{question_id}[\.、。]\s*",
+        rf"^{question_id}[\.、。|]\s*",  # 增加对 | 分隔符的支持
         rf"^l{question_id}[\.、。]\s*", 
         rf"^\({question_id}\)\s*",
         rf"^\[{question_id}\]\s*",
@@ -361,6 +398,8 @@ def clean_recognition_text_for_matching(text: str, question_id: int) -> str:
     # 只去除首尾的$符号，不破坏中间内容
     if cleaned.startswith('$') and cleaned.endswith('$'):
         cleaned = cleaned[1:-1]
+    # 去除 \boxed{} 命令，只保留内部内容
+    cleaned = re.sub(r'\\boxed\{([^}]*)\}', r'\1', cleaned)
     # 只去除首尾的\(\)和\[\]包裹
     cleaned = re.sub(r'^\\?\(([^)]*)\\?\)?$', r'\1', cleaned)
     cleaned = re.sub(r'^\\?\[([^\]]*)\\?\]?$', r'\1', cleaned)
@@ -368,6 +407,54 @@ def clean_recognition_text_for_matching(text: str, question_id: int) -> str:
     cleaned = re.sub(r'\\(quad|qquad|;|,|!|:)', '', cleaned)
     # 清理空白字符
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    # 去除首尾常见标点符号
+    cleaned = cleaned.strip('.,;:，。；：')
+    # 如果包含等号，保留完整等式，不进行数字提取
+    if '=' in cleaned:
+        # 保留完整等式，让 simple_answer_match 处理
+        # 但是需要提取包含等号的部分，而不是整个文本
+        # 查找所有包含等号的表达式，优先匹配形如 a=... 的等式
+        # 先尝试匹配变量=表达式的格式
+        var_eqs = re.findall(r'([a-zA-Z]\s*=\s*[^,，;；\n]*)', cleaned)
+        if var_eqs:
+            # 取最后一个变量等式
+            cleaned = var_eqs[-1].strip()
+        else:
+            # 如果没有找到变量等式，尝试匹配一般的等式
+            eqs = re.findall(r'([^,，;；\n]*=[^,，;；\n]*)', cleaned)
+            if eqs:
+                # 取最后一个等式
+                cleaned = eqs[-1].strip()
+            else:
+                # 如果没有找到标准等式格式，保留包含等号的部分
+                # 从最后一个等号开始截取到末尾
+                last_eq_pos = cleaned.rfind('=')
+                if last_eq_pos != -1:
+                    cleaned = cleaned[last_eq_pos-20:].strip()  # 保留等号前20个字符和等号后的所有内容
+    else:
+        # 优先提取最后一个数字作为最终答案
+        match = re.search(r'(-?\s*\d+(?:\.\d+)?)(?=\s*[^\d]*$)', cleaned)
+        if match:
+            cleaned = match.group(1).replace(' ', '')  # 清理空格
+        else:
+            # 尝试计算表达式
+            expr_match = re.search(r'(\d+)\s*-\s*(\d+)', cleaned)
+            if expr_match:
+                num1, num2 = expr_match.groups()
+                result = int(num1) - int(num2)
+                cleaned = str(result)
+            else:
+                # 没有数字，继续用原有逻辑
+                eqs = re.findall(r'(\$[^$]*=[^$]*\$|[^$。；;，,\n]*=[^$。；;，,\n]*)', cleaned)
+                for eq in reversed(eqs):
+                    if 'x' in eq and 'y' in eq:
+                        cleaned = re.sub(r'\$', '', eq).strip('.,;:，。；： ')
+                        break
+                else:
+                    # 没有xy方程，继续用原有逻辑
+                    match = re.search(r'([a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?|-?\d+(?:\.\d+)?)(?=[^\d]*$)', cleaned)
+                    if match:
+                        cleaned = match.group(1)
     return cleaned
 
 def strip_leading_question_number(text: str) -> str:
@@ -499,10 +586,28 @@ def simple_answer_match(student_answer: str, standard_answer: str, question_id: 
     # 2.2 等式右侧/左侧为标准答案
     if '=' in cleaned_student:
         left, right = map(str.strip, cleaned_student.split('=', 1))
+        # 去除末尾标点
+        right = right.rstrip('.,;:，。；：')
+        left = left.rstrip('.,;:，。；：')
         # 只在标准答案为纯数字时启用
-        if re.fullmatch(r'-?\d+(\.\d+)?', normalized_standard):
-            if right == normalized_standard or left == normalized_standard:
-                return True
+        if re.fullmatch(r'-?\d+(?:\.\d+)?', normalized_standard):
+            # 使用数学表达式等价比较，而不是字符串比较
+            try:
+                from sympy import simplify
+                expr_right = latex_to_sympy_expr(right)
+                expr_left = latex_to_sympy_expr(left)
+                if expr_right is not None:
+                    result_right = simplify(expr_right)
+                    if result_right.is_number and abs(float(result_right) - float(normalized_standard)) < 1e-6:
+                        return True
+                if expr_left is not None:
+                    result_left = simplify(expr_left)
+                    if result_left.is_number and abs(float(result_left) - float(normalized_standard)) < 1e-6:
+                        return True
+            except Exception:
+                # 如果数学解析失败，回退到字符串比较
+                if right == normalized_standard or left == normalized_standard:
+                    return True
     # 2.5 一元一次方程斜截式等价判断
     # 仅当两边都包含=号且含有y时才进行
     if '=' in cleaned_student and '=' in normalized_standard and ('y' in cleaned_student and 'y' in normalized_standard):

@@ -37,6 +37,7 @@ from .image_repo import (
     insert_image_record,
     scan_and_insert_images,
     get_unrecognized_images,
+    get_student_original_image,
 )
 from .result_repo import (
     upsert_ocr_result,
@@ -143,7 +144,7 @@ __all__ = [
     "insert_image_record",
     "scan_and_insert_images",
     "get_unrecognized_images",
-
+    "get_student_original_image",
     # --- 结果管理 (result_repo) ---
     "upsert_ocr_result",
     "upsert_grade_result",
@@ -152,6 +153,7 @@ __all__ = [
     "get_result_for_student",
     "get_student_completion_status",
     "get_ungraded_results",
+    "get_manual_score_for_student_question",
 
     # --- 用户管理 (user_repo) ---
     "create_user",

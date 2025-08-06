@@ -4,11 +4,12 @@ OCR Worker Process (local)
 import logging
 import time
 import os
-from multiprocessing import Queue
-import torch
+import uuid
 import gc
+import torch
+from multiprocessing import Process, Queue
 from PIL import Image
-from tqdm import tqdm
+from typing import List
 
 # 设置环境变量以避免tokenizers并行警告
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
@@ -16,7 +17,6 @@ import os
 os.environ["TRANSFORMERS_VERBOSITY"] = "error"  # 只显示错误级别的日志
 
 from transformers import AutoTokenizer, AutoProcessor, AutoModelForImageTextToText
-from utils.image_utils import base64_to_image
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -77,30 +77,16 @@ class OCRWorker:
             self.processor = None
             self.tokenizer = None
 
-    def _decode_base64_image(self, image_uri: str, task_id: str = None) -> Image.Image:
-        """
-        从base64 URI解码图片 - 使用统一工具函数
-        """
-        img = base64_to_image(image_uri)
-        return img
-    
-    def _recognize_image(self, image_uri: str, prompt: str) -> str:
+    def _recognize_image(self, image: Image.Image, prompt: str) -> str:
         """
         统一的图像识别方法，支持所有模型
         """
-        # 解码图片
-        image = self._decode_base64_image(image_uri)
-        
         # 确保是RGB模式
         if image.mode != 'RGB':
             image = image.convert('RGB')
         
-        # 从prompt管理类获取system prompt
-        from core.prompts import OcrPrompts
-        system_prompt = OcrPrompts.get_system_prompt()
-
+        # 符合DeepSeek官方建议，不使用system message，所有指令都在user prompt中
         messages = [
-            {"role": "system", "content": system_prompt},
             {"role": "user", "content": [
                 {"type": "image"},
                 {"type": "text", "text": prompt},
@@ -140,6 +126,69 @@ class OCRWorker:
         result_text = output_text[0] if output_text else ""
         return self._parse_result(result_text)
     
+    def _recognize_image_batch(self, images: List[Image.Image], prompts: List[str]) -> List[str]:
+        """
+        批量图像识别方法，支持一次处理多张图片
+        """
+        if not images or not prompts:
+            return []
+        
+        # 确保所有图片都是RGB模式
+        processed_images = []
+        for image in images:
+            if image.mode != 'RGB':
+                image = image.convert('RGB')
+            processed_images.append(image)
+        
+        # 构建批量输入
+        messages_list = []
+        for prompt in prompts:
+            messages = [
+                {"role": "user", "content": [
+                    {"type": "image"},
+                    {"type": "text", "text": prompt},
+                ]},
+            ]
+            text = self.processor.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+            messages_list.append(text)
+        
+        # 批量处理
+        inputs = self.processor(
+            text=messages_list, 
+            images=processed_images, 
+            padding=True, 
+            return_tensors="pt"
+        )
+        inputs = inputs.to(self.model.device)
+        
+        # 批量生成结果
+        with torch.no_grad():
+            output_ids = self.model.generate(
+                **inputs, 
+                max_new_tokens=4096, 
+                do_sample=False,
+            )
+            generated_ids = [
+                output_ids[i][len(inputs.input_ids[i]):] 
+                for i in range(len(output_ids))
+            ]
+            
+            output_texts = self.processor.batch_decode(
+                generated_ids, 
+                skip_special_tokens=True, 
+                clean_up_tokenization_spaces=True
+            )
+        
+        # 解析所有结果
+        results = []
+        for output_text in output_texts:
+            result_text = output_text if output_text else ""
+            results.append(self._parse_result(result_text))
+        
+        return results
+    
     def _parse_result(self, result_text: str) -> str:
         """
         解析模型返回的文本结果
@@ -166,36 +215,46 @@ class OCRWorker:
     def run(self):
         """启动工作循环，持续从任务队列获取任务并处理"""
         if not self.model:
-            tqdm.write("[Worker] ❌ 模型未能成功加载，工作进程无法启动")
+            logger.info("[Worker] ❌ 模型未能成功加载，工作进程无法启动")
             return
 
-        tqdm.write("[Worker] ✅ OCR工作进程已启动")
+        logger.info("[Worker] ✅ OCR工作进程已启动")
         task_count = 0
         last_cleanup_time = time.time()
         cleanup_interval = 30
-        pbar = tqdm(desc="OCR任务处理", unit="任务", dynamic_ncols=True)
 
         try:
             while True:
                 try:
                     task = self.task_queue.get()
                     if task is None:
-                        tqdm.write("[Worker] 🔄 收到停止信号，正在关闭")
+                        logger.info("[Worker] 🔄 收到停止信号，正在关闭")
                         break
 
-                    task_id, image_uri, prompt = task
+                    task_id, image_data, prompt_data = task
                     task_count += 1
 
-                    img = self._decode_base64_image(image_uri, task_id)
-                    pbar.set_description(f"OCR任务处理 (任务ID: {task_id[:8]}...)")
-                    parsed_text = self._recognize_image(image_uri, prompt)
-                    self.result_queue.put((task_id, parsed_text))
-                    pbar.update(1)
-                    pbar.set_postfix({"状态": "✅成功", "累计": task_count})
+                    # 判断是单张图片还是批量图片
+                    if isinstance(image_data, Image.Image):
+                        # 单张图片处理
+                        logger.info(f"[Worker] 处理单张图片任务: {task_id[:8]}...")
+                        parsed_text = self._recognize_image(image_data, prompt_data)
+                        self.result_queue.put((task_id, parsed_text))
+                    else:
+                        # 批量图片处理
+                        images = image_data
+                        prompts = prompt_data
+                        logger.info(f"[Worker] 处理批量图片任务: {task_id[:8]}..., 数量: {len(images)}")
+                        parsed_texts = self._recognize_image_batch(images, prompts)
+                        self.result_queue.put((task_id, parsed_texts))
+                        
                 except Exception as recognition_error:
-                    tqdm.write(f"[Worker] ❌ 任务 {task_id} 识别失败: {recognition_error}")
-                    self.result_queue.put((task_id, f"识别过程发生错误: {recognition_error}"))
-                    pbar.set_postfix({"状态": "❌失败", "累计": task_count})
+                    logger.error(f"[Worker] ❌ 任务 {task_id} 识别失败: {recognition_error}")
+                    if isinstance(image_data, Image.Image):
+                        self.result_queue.put((task_id, f"识别过程发生错误: {recognition_error}"))
+                    else:
+                        self.result_queue.put((task_id, [f"识别过程发生错误: {recognition_error}"] * len(image_data)))
+                
                 current_time = time.time()
                 if current_time - last_cleanup_time > cleanup_interval:
                     try:
@@ -203,19 +262,18 @@ class OCRWorker:
                             torch.cuda.empty_cache()
                         gc.collect()
                         last_cleanup_time = current_time
-                        pbar.set_postfix({"状态": "🧹清理", "累计": task_count})
+                        logger.debug(f"[Worker] 🧹 内存清理完成，已处理 {task_count} 个任务")
                     except Exception as memory_error:
-                        tqdm.write(f"[Worker] ⚠️ 内存清理警告: {memory_error}")
+                        logger.warning(f"[Worker] ⚠️ 内存清理警告: {memory_error}")
         finally:
-            pbar.close()
             try:
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
                 gc.collect()
-                tqdm.write(f"[Worker] ✅ 工作进程已停止，共处理了 {task_count} 个任务，最终清理完成")
+                logger.info(f"[Worker] ✅ 工作进程已停止，共处理了 {task_count} 个任务，最终清理完成")
             except Exception as final_cleanup_error:
-                tqdm.write(f"[Worker] ⚠️ 最终清理时出现警告: {final_cleanup_error}")
-            tqdm.write(f"[Worker] 🏁 工作进程已停止，共处理了 {task_count} 个任务")
+                logger.warning(f"[Worker] ⚠️ 最终清理时出现警告: {final_cleanup_error}")
+            logger.info(f"[Worker] 🏁 工作进程已停止，共处理了 {task_count} 个任务")
 
 
 def start_worker(model_name: str, task_queue: Queue, result_queue: Queue):

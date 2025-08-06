@@ -9,14 +9,161 @@ from PIL import Image
 import os
 import time  # Added for time.time()
 from dotenv import load_dotenv
+from typing import Dict, List, Optional, Any
+from dataclasses import dataclass, asdict
+from enum import Enum
 
 load_dotenv()  # 加载.env配置
 
 from .worker import start_worker
-from utils.image_utils import image_to_base64_uri
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
+
+class TaskStatus(Enum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+@dataclass
+class TaskProgress:
+    task_id: str
+    status: TaskStatus
+    total_items: int
+    completed_items: int
+    success_count: int
+    failed_count: int
+    start_time: float
+    end_time: Optional[float] = None
+    error_message: Optional[str] = None
+    
+    @property
+    def percentage(self) -> float:
+        if self.total_items == 0:
+            return 0.0
+        return (self.completed_items / self.total_items) * 100
+    
+    @property
+    def elapsed_time(self) -> float:
+        end_time = self.end_time or time.time()
+        return end_time - self.start_time
+    
+    @property
+    def estimated_remaining_time(self) -> float:
+        if self.completed_items == 0:
+            return 0.0
+        elapsed = self.elapsed_time
+        rate = self.completed_items / elapsed
+        remaining_items = self.total_items - self.completed_items
+        return remaining_items / rate if rate > 0 else 0.0
+
+class OCRProgressManager:
+    """现代化的OCR进度管理器"""
+    
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._tasks: Dict[str, TaskProgress] = {}
+        self._cleanup_interval = 3600  # 1小时清理一次
+        self._last_cleanup = time.time()
+    
+    def create_task(self, task_type: str = "single") -> str:
+        """创建新任务"""
+        task_id = f"{task_type}_{uuid.uuid4().hex[:8]}"
+        with self._lock:
+            self._tasks[task_id] = TaskProgress(
+                task_id=task_id,
+                status=TaskStatus.PENDING,
+                total_items=1 if task_type == "single" else 0,
+                completed_items=0,
+                success_count=0,
+                failed_count=0,
+                start_time=time.time()
+            )
+        return task_id
+    
+    def start_batch_task(self, task_id: str, total_items: int) -> None:
+        """开始批量任务"""
+        with self._lock:
+            if task_id in self._tasks:
+                self._tasks[task_id].total_items = total_items
+                self._tasks[task_id].status = TaskStatus.RUNNING
+    
+    def update_progress(self, task_id: str, completed: int = 1, success: int = 0, failed: int = 0) -> None:
+        """更新进度"""
+        with self._lock:
+            if task_id in self._tasks:
+                task = self._tasks[task_id]
+                task.completed_items += completed
+                task.success_count += success
+                task.failed_count += failed
+                
+                if task.completed_items >= task.total_items:
+                    task.status = TaskStatus.COMPLETED
+                    task.end_time = time.time()
+    
+    def mark_task_failed(self, task_id: str, error_message: str) -> None:
+        """标记任务失败"""
+        with self._lock:
+            if task_id in self._tasks:
+                task = self._tasks[task_id]
+                task.status = TaskStatus.FAILED
+                task.error_message = error_message
+                task.end_time = time.time()
+    
+    def get_progress(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """获取任务进度"""
+        with self._lock:
+            if task_id not in self._tasks:
+                return None
+            
+            task = self._tasks[task_id]
+            result = asdict(task)
+            result['status'] = task.status.value
+            result['percentage'] = task.percentage
+            result['elapsed_time'] = task.elapsed_time
+            result['estimated_remaining_time'] = task.estimated_remaining_time
+            
+            return result
+    
+    def cleanup_old_tasks(self) -> None:
+        """清理旧任务"""
+        current_time = time.time()
+        if current_time - self._last_cleanup > self._cleanup_interval:
+            with self._lock:
+                # 保留最近1小时的任务
+                cutoff_time = current_time - 3600
+                old_tasks = [
+                    task_id for task_id, task in self._tasks.items()
+                    if task.end_time and task.end_time < cutoff_time
+                ]
+                for task_id in old_tasks:
+                    del self._tasks[task_id]
+                self._last_cleanup = current_time
+    
+    def get_all_tasks(self) -> Dict[str, Dict[str, Any]]:
+        """获取所有任务信息"""
+        with self._lock:
+            result = {}
+            for task_id, task in self._tasks.items():
+                task_info = asdict(task)
+                task_info['status'] = task.status.value
+                task_info['percentage'] = task.percentage
+                task_info['elapsed_time'] = task.elapsed_time
+                task_info['estimated_remaining_time'] = task.estimated_remaining_time
+                result[task_id] = task_info
+            return result
+    
+    def mark_task_completed(self, task_id: str) -> None:
+        """标记任务完成"""
+        with self._lock:
+            if task_id in self._tasks:
+                task = self._tasks[task_id]
+                task.status = TaskStatus.COMPLETED
+                task.end_time = time.time()
+
+# 全局进度管理器实例
+progress_manager = OCRProgressManager()
 
 class OCRService:
     _instance = None
@@ -138,8 +285,8 @@ class OCRService:
                 self.register_worker(m)
             info = self._workers[m]
             task_id = str(uuid.uuid4())
-            image_uri = image_to_base64_uri(image)
-            info["task_queue"].put((task_id, image_uri, prompt))
+            # 直接传递PIL Image对象，避免编码解码
+            info["task_queue"].put((task_id, image, prompt))
             try:
                 res_id, result_text = info["result_queue"].get(timeout=self.DEFAULT_TASK_TIMEOUT)
                 if res_id != task_id:
@@ -171,6 +318,47 @@ class OCRService:
             return best if best else results[0]
         else:
             return results[0]
+
+    def recognize_batch(self, images: List[Image.Image], prompts: List[str], model_names=None, strategy=None, task_id: str = None) -> List[str]:
+        """
+        批量OCR图片识别，支持一次处理多张图片
+        """
+        if self._is_stopping:
+            logger.warning("OCR服务正在停止中，无法处理批量识别请求")
+            return ["OCR服务正在停止中，无法处理批量识别请求"] * len(images)
+        
+        if len(images) != len(prompts):
+            logger.error("图片数量与提示词数量不匹配")
+            return ["图片数量与提示词数量不匹配"] * len(images)
+        
+        # 优先用调用参数，否则用默认配置
+        if model_names is None:
+            model_names = self.default_models
+        if strategy is None:
+            strategy = self.default_strategy
+        
+        # 目前只支持单模型批处理，后续可扩展多模型
+        model_name = model_names[0]
+        if model_name not in self._workers:
+            self.register_worker(model_name)
+        
+        info = self._workers[model_name]
+        # 使用传入的task_id，如果没有则生成新的
+        if task_id is None:
+            task_id = str(uuid.uuid4())
+        
+        # 直接传递PIL Image对象列表，避免编码解码
+        info["task_queue"].put((task_id, images, prompts))
+        
+        try:
+            res_id, result_texts = info["result_queue"].get(timeout=self.DEFAULT_TASK_TIMEOUT)
+            if res_id != task_id:
+                logger.error(f"任务ID不匹配！预期: {task_id}, 收到: {res_id}")
+                return ["任务ID不匹配"] * len(images)
+            return result_texts
+        except Exception as e:
+            logger.error(f"批量识别服务出错: {e}")
+            return [f"批量识别服务出错: {e}"] * len(images)
 
     def stop_service(self):
         """

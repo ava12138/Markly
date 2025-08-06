@@ -20,6 +20,7 @@ class AssignImageRequest(BaseModel):
     exam_id: str
     student_id: int
     question_id: int
+    is_original: bool = False
 
 class ImagePathResponse(BaseModel):
     path: Optional[str]
@@ -33,7 +34,8 @@ async def assign_image_to_question_endpoint(request: AssignImageRequest):
         path = ImageManager.assign_image_to_question(
             exam_id=request.exam_id,
             student_id=request.student_id,
-            question_id=request.question_id
+            question_id=request.question_id,
+            is_original=request.is_original
         )
         return ImagePathResponse(path=str(path) if path else None)
     except Exception as e:

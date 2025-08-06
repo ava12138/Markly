@@ -1,29 +1,39 @@
 from __future__ import annotations
 
-from typing import List
+import logging
+from fastapi import APIRouter, HTTPException, Depends, Body
+from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Body
-
-from schemas import OcrResult, GradeResult
 from db import (
-    upsert_ocr_result,
-    upsert_grade_result,
     get_result,
-    get_result_for_student, 
+    get_result_for_student,
+    upsert_ocr_result,
     record_grading_operation,
-    get_ungraded_results,
     get_manual_score_for_student_question,
+    upsert_grade_result,
 )
+from backend.deps import require_authenticated_user
+from backend.schemas import (
+    SingleResultResponse,
+    StudentResultsResponse,
+    UpdateOcrResponse,
+    UpdateGradeResponse,
+    ManualScoreResponse
+)
+from schemas import User, OcrResult
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/results",
-    tags=["识别与评分结果"],
+    tags=["结果管理"],
 )
 
-@router.get("/{exam_id}/{student_id}/{question_id}", summary="获取学生单个题目结果")
+# ===== API 端点 =====
+
+@router.get("/{exam_id}/{student_id}/{question_id}", response_model=SingleResultResponse, summary="获取学生单个题目结果")
 async def get_student_single_result(exam_id: str, student_id: int, question_id: int):
     """
-    获取单个题目的识别与评分结果
+    获取学生单个题目的识别与评分结果
     
     Args:
         exam_id: 考试ID
@@ -34,18 +44,18 @@ async def get_student_single_result(exam_id: str, student_id: int, question_id: 
     if not result:
         raise HTTPException(status_code=404, detail=f"未找到OCR结果")
     
-    return {
-        "exam_id": exam_id,
-        "student_id": student_id,
-        "question_id": question_id,
-        "recognized_text": result.get("recognized_text"),
-        "score": result.get("score"),
-        "grader_comment": result.get("grader_comment"),
-        "created_at": result.get("created_at"),
-        "updated_at": result.get("updated_at")
-    }
+    return SingleResultResponse(
+        exam_id=exam_id,
+        student_id=student_id,
+        question_id=question_id,
+        recognized_text=result.get("recognized_text"),
+        score=result.get("score"),
+        grader_comment=result.get("grader_comment"),
+        created_at=result.get("created_at"),
+        updated_at=result.get("updated_at")
+    )
 
-@router.get("/{exam_id}/{student_id}", summary="获取学生所有题目结果")
+@router.get("/{exam_id}/{student_id}", response_model=StudentResultsResponse, summary="获取学生所有题目结果")
 async def get_student_results(exam_id: str, student_id: int):
     """
     获取学生所有题目的识别与评分结果
@@ -57,13 +67,13 @@ async def get_student_results(exam_id: str, student_id: int):
     result = get_result_for_student(exam_id, student_id)
     if not result:
         raise HTTPException(status_code=404, detail=f"未找到OCR结果")
-    return {
-        "exam_id": exam_id,
-        "student_id": student_id,
-        "results": result
-    }
+    return StudentResultsResponse(
+        exam_id=exam_id,
+        student_id=student_id,
+        results=result
+    )
 
-@router.patch("/ocr/{exam_id}/{student_id}/{question_id}", summary="修订 OCR 文本并记录历史")
+@router.patch("/ocr/{exam_id}/{student_id}/{question_id}", response_model=UpdateOcrResponse, summary="修订 OCR 文本并记录历史")
 async def update_ocr_text_with_history(
     exam_id: str,
     student_id: int,
@@ -83,7 +93,7 @@ async def update_ocr_text_with_history(
         data: 包含recognized_text和user_id的字典
     
     Returns:
-        操作成功的确认信息
+        标准化的操作结果响应
     """
     try:
         recognized_text = data.get("recognized_text")
@@ -123,18 +133,21 @@ async def update_ocr_text_with_history(
             new_score=None
         )
         
-        return {
-            "ok": True,
-            "message": "OCR文本修订成功，操作历史已记录",
-            "old_text": old_text,
-            "new_text": recognized_text
-        }
+        return UpdateOcrResponse(
+            ok=True,
+            message="OCR文本修订成功，操作历史已记录",
+            old_text=old_text,
+            new_text=recognized_text
+        )
         
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"修订OCR文本失败: {exc}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"修订OCR文本失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"修订OCR文本失败: {str(e)}")
 
 
-@router.patch("/grade/{exam_id}/{student_id}/{question_id}", summary="修订评分结果并记录历史")
+@router.patch("/grade/{exam_id}/{student_id}/{question_id}", response_model=UpdateGradeResponse, summary="修订评分结果并记录历史")
 async def update_grade_result_with_history(
     exam_id: str,
     student_id: int,
@@ -145,7 +158,6 @@ async def update_grade_result_with_history(
     修订评分结果并记录操作历史
     
     此函数用于人工修订评分结果，会同时更新数据库并记录详细的操作历史。
-    与自动评分接口不同，此接口专门用于人工干预场景。
     
     Args:
         exam_id: 考试ID
@@ -154,7 +166,7 @@ async def update_grade_result_with_history(
         data: 包含score、grader_comment和user_id的字典
     
     Returns:
-        操作成功的确认信息
+        标准化的操作结果响应
     """
     try:
         score = data.get("score")
@@ -170,17 +182,14 @@ async def update_grade_result_with_history(
         # 1. 获取旧值用于历史记录
         old_result = get_result(exam_id, student_id, question_id)
         old_score = old_result.get("score") if old_result else None
-        old_comment = old_result.get("grader_comment") if old_result else None
         
         # 2. 更新评分结果
         upsert_grade_result(
-            GradeResult(
-                exam_id=exam_id,
-                student_id=student_id,
-                question_id=question_id,
-                score=float(score),
-                grader_comment=grader_comment,
-            ),
+            exam_id=exam_id,
+            student_id=student_id,
+            question_id=question_id,
+            score=score,
+            grader_comment=grader_comment,
             user_id=user_id
         )
         
@@ -190,45 +199,50 @@ async def update_grade_result_with_history(
             student_id=student_id,
             question_id=question_id,
             user_id=user_id,
-            operation_type="manual_grade",
-            old_value=old_comment,
-            new_value=grader_comment,
+            operation_type="grade_edit",
+            old_value=str(old_score) if old_score is not None else None,
+            new_value=str(score),
             old_score=old_score,
-            new_score=float(score)
+            new_score=score
         )
         
-        return {
-            "ok": True,
-            "message": "评分结果修订成功，操作历史已记录",
-            "old_score": old_score,
-            "new_score": float(score),
-            "old_comment": old_comment,
-            "new_comment": grader_comment
-        }
+        return UpdateGradeResponse(
+            ok=True,
+            message="评分结果修订成功，操作历史已记录",
+            old_score=old_score,
+            new_score=score
+        )
         
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"修订评分结果失败: {exc}") 
-    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"修订评分结果失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"修订评分结果失败: {str(e)}")
+
+
 @router.get("/ungraded/{exam_id}", summary="获取未评分结果")
 async def get_ungraded_results_endpoint(exam_id: str):
-    results = get_ungraded_results(exam_id)
-    return results
+    """获取指定考试的未评分结果列表"""
+    from db import get_ungraded_results
+    return get_ungraded_results(exam_id)
 
-@router.get("/manual-score/{exam_id}/{secret_code}/{question_id}", summary="获取学生题目人工分数")
+@router.get("/manual-score/{exam_id}/{secret_code}/{question_id}", response_model=ManualScoreResponse, summary="获取学生题目人工分数")
 async def get_student_manual_score(exam_id: str, secret_code: str, question_id: int):
     """
-    获取指定学生指定题目的人工分数
+    获取学生指定题目的人工评分分数
     
     Args:
         exam_id: 考试ID
         secret_code: 学生密号
         question_id: 题目ID
+        
+    Returns:
+        标准化的人工分数响应
     """
-    manual_score = get_manual_score_for_student_question(exam_id, secret_code, question_id)
-    return {
-        "exam_id": exam_id,
-        "secret_code": secret_code,
-        "question_id": question_id,
-        "manual_score": manual_score
-    }
+    try:
+        manual_score = get_manual_score_for_student_question(exam_id, secret_code, question_id)
+        return ManualScoreResponse(manual_score=manual_score)
+    except Exception as e:
+        logger.error(f"获取学生人工分数失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"获取人工分数失败: {str(e)}")
 

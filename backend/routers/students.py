@@ -13,11 +13,16 @@ from db import (
     exam_exists,
     list_students,
     get_student_by_id,
-    get_student_completion_status as db_get_student_completion_status,
+    get_student_completion_status,
     calculate_and_update_student_total_score,
 )
 from backend.deps import require_authenticated_user
-from backend.schemas import StudentsResponse, StudentInfo
+from backend.schemas import (
+    StudentInfo,
+    StudentsResponse,
+    StudentCompletionStatusResponse,
+    UpdateScoreResponse
+)
 from schemas import User
 logger = logging.getLogger(__name__)
 
@@ -80,7 +85,7 @@ async def get_student_info(student_id: int) -> StudentInfo:
     )
 
 
-@router.get("/completion-status/{exam_id}/{student_id}", summary="获取学生完成状态")
+@router.get("/completion-status/{exam_id}/{student_id}", response_model=StudentCompletionStatusResponse, summary="获取学生完成状态")
 async def get_student_completion_status(
     exam_id: str,
     student_id: int,
@@ -94,13 +99,13 @@ async def get_student_completion_status(
             raise HTTPException(status_code=404, detail=f"学生 {student_id} 不存在")
         
         # 获取完成状态
-        status_data = db_get_student_completion_status(exam_id, student_id)
+        status_data = get_student_completion_status(exam_id, student_id)
         
-        return {
-            "success": True,
-            "status": status_data,
-            "message": "成功获取学生完成状态"
-        }
+        return StudentCompletionStatusResponse(
+            success=True,
+            status=status_data,
+            message="成功获取学生完成状态"
+        )
     
     except HTTPException:
         raise
@@ -108,13 +113,13 @@ async def get_student_completion_status(
         logger.error(f"获取学生完成状态失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取状态失败: {str(e)}") 
     
-@router.post("/update-score/{exam_id}/{student_id}", summary="更新学生总分")
+@router.post("/update-score/{exam_id}/{student_id}", response_model=UpdateScoreResponse, summary="更新学生总分")
 async def update_student_total_score(exam_id: str, student_id: int):
     """更新学生总分"""
     try:
         count = calculate_and_update_student_total_score(exam_id, student_id)
         logger.info(f"已更新学生{student_id}的总分{count}")
-        return {"message": f"已更新学生{student_id}的总分{count}"}
+        return UpdateScoreResponse(message=f"已更新学生{student_id}的总分{count}")
     except Exception as e:
         logger.error(f"更新学生总分时出错: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"更新总分失败: {str(e)}") 

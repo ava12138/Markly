@@ -104,9 +104,26 @@ class BaseUIComponents:
         .stApp { background-color: #FFFFFF; }
         .stSuccess { background-color: rgba(0, 176, 80, 0.1) !important; border-left: 4px solid #00B050 !important; }
         .stWarning { background-color: rgba(255, 140, 0, 0.1) !important; border-left: 4px solid #FF8C00 !important; }
+        
+        /* 确保侧边栏可见且布局自适应 */
+        section[data-testid="stSidebar"] {
+            display: block !important;
+        }
+        
+        /* 确保主内容区域自适应 */
+        .main .block-container {
+            max-width: none !important;
+            padding-left: 1rem !important;
+            padding-right: 1rem !important;
+        }
+        
+        /* 当侧边栏展开时，主内容区域自动调整 */
+        [data-testid="stSidebar"][data-collapsed="false"] ~ .main .block-container {
+            margin-left: 0 !important;
+        }
         </style>
         """
-        st.markdown(custom_css, unsafe_allow_html=True)
+        st.html(custom_css)
 
     # ------------------------------------------------------------------
     # 公共展示方法

@@ -9,7 +9,7 @@ if str(ROOT_DIR) not in sys.path:
 
 import uvicorn
 import os
-from utils.gpu_manager import get_free_gpu
+from utils.gpu_utils import get_free_gpu
 from core.ocr.providers.local_service.service import OCRService
 from core.graders.api_grader import GRADING_INTERRUPTED
 from dotenv import load_dotenv

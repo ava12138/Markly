@@ -11,7 +11,7 @@ load_dotenv(project_root / ".env")
 
 # 导入认证管理器并检查用户权限
 sys.path.insert(0, str(project_root))
-from utils.auth_manager import auth_manager
+from services.auth_service import auth_manager
 
 # 检查用户认证，要求用户必须登录
 auth_manager.require_authentication()
@@ -20,7 +20,7 @@ auth_manager.require_authentication()
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from utils.session_manager import SessionManager
+from services.session_service import SessionManager
 from ui.dashboard_components import DashboardUIComponents as DashboardUI
 from ui.auth_components import AuthUIComponents as AuthUI
 from ui.base_components import BaseUIComponents
@@ -36,16 +36,28 @@ st.set_page_config(
 )
 
 # 添加CSS样式
-st.markdown("""
+st.html("""
 <style>
 /* 隐藏主页面的标题 */
 .main h1:first-child {
     display: none !important;
 }
 
-/* 确保侧边栏可见 */
+/* 确保侧边栏可见且布局自适应 */
 section[data-testid="stSidebar"] {
     display: block !important;
+}
+
+/* 确保主内容区域自适应 */
+.main .block-container {
+    max-width: none !important;
+    padding-left: 1rem !important;
+    padding-right: 1rem !important;
+}
+
+/* 当侧边栏展开时，主内容区域自动调整 */
+[data-testid="stSidebar"][data-collapsed="false"] ~ .main .block-container {
+    margin-left: 0 !important;
 }
 
 /* Dashboard专用样式 */
@@ -72,7 +84,7 @@ section[data-testid="stSidebar"] {
     margin: 1rem 0;
 }
 </style>
-""", unsafe_allow_html=True)
+""")
 
 # 初始化全局会话状态（含 ConfigManager）
 SessionManager.initialize_base_session_state(project_root)
@@ -85,23 +97,23 @@ BaseUIComponents.display_env_config_warning(missing_vars)
 
 def display_dashboard_header():
     """显示Dashboard页面头部"""
-    st.markdown("""
+    st.html("""
     <div class="dashboard-header">
         <h1>📊 智慧阅卷系统 Dashboard</h1>
-        <p>系统概览 | 阅卷情况 |  批量操作</p>
+        <p>系统概览 | 任务管理</p>
     </div>
-    """, unsafe_allow_html=True)
+    """)
 
 def display_main_content():
     """显示主要内容"""
     # Dashboard 头部
     display_dashboard_header()
     
-    # 显示用户信息
-    AuthUI.show_user_info_topbar()
+    # 显示统一的用户信息栏
+    AuthUI.show_unified_user_info_bar()
     
     # 主要内容区域
-    tab1, tab2, tab3 = st.tabs(["📈 系统概览", "📊 阅卷情况", "⚡ 批量操作"])
+    tab1, tab2 = st.tabs(["📈 系统概览", "🎛️ 任务管理"])
     
     with tab1:
         st.markdown("## 系统概览")
@@ -116,38 +128,23 @@ def display_main_content():
         DashboardUI.show_quick_stats()
     
     with tab2:
-        st.markdown("## 阅卷情况")
+        st.markdown("## 任务管理")
         
-        # 阅卷情况界面
-        DashboardUI.show_grading_status()
-    
-    with tab3:
-        st.markdown("## 批量操作")
-        
-        # 检查用户权限（需要teacher或admin权限才能进行批量操作）
+        # 检查用户权限（需要teacher或admin权限才能进行任务管理）
         user = auth_manager.get_current_user()
         user_role = user.get("role", "") if user else ""
         
         if user_role not in ["teacher", "admin"]:
-            st.warning("需要教师或管理员权限才能进行批量操作")
+            st.warning("需要教师或管理员权限才能进行任务管理")
             st.stop()
         
-        # 批量操作界面
+        # 任务管理界面
         DashboardUI.show_batch_operations()
-    
-
-
-def display_sidebar():
-    """显示侧边栏内容"""
-    # Dashboard专用侧边栏
-    DashboardUI.create_dashboard_sidebar()
-    
+      
 
 def main():
     """主函数"""
     try:
-        # 显示侧边栏
-        display_sidebar()
         
         # 显示主要内容
         display_main_content()

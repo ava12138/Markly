@@ -299,6 +299,155 @@ def cmd_clear_scores(args):
     print(f"已清理 {affected} 条记录的 score 和 grader_comment 字段。")
 
 
+def cmd_clear_error_records(args):
+    """清理包含错误信息的记录"""
+    exam_id = args.exam_id
+    question_id = args.question_id
+    clear_recognition = args.clear_recognition
+    
+    print(f"正在为考试 '{exam_id}' 清理包含错误信息的记录...")
+    
+    try:
+        db = DatabaseManager(DB_PATH)
+        with db.conn:
+            # 构建查询条件
+            where_clauses = ["exam_id = ?"]
+            params = [exam_id]
+            
+            if question_id is not None:
+                where_clauses.append("question_id = ?")
+                params.append(question_id)
+            
+            # 添加错误信息检测条件
+            error_keywords = [
+                "cuda out of memory", "out of memory", "memory", "error", 
+                "exception", "failed", "cuda", "gpu", "memory"
+            ]
+            
+            # 添加阅卷失败错误检测条件
+            grading_error_keywords = [
+                "阅卷失败", "API调用失败", "RequestTimeOut", "Request timed out",
+                "API响应不是有效的JSON格式", "解析错误", "无法解析JSON"
+            ]
+            
+            error_conditions = []
+            for keyword in error_keywords:
+                error_conditions.append("recognized_text LIKE ?")
+                params.append(f"%{keyword}%")
+            
+            # 添加对 grader_comment 中阅卷失败错误的检测
+            for keyword in grading_error_keywords:
+                error_conditions.append("grader_comment LIKE ?")
+                params.append(f"%{keyword}%")
+            
+            where_clauses.append(f"({' OR '.join(error_conditions)})")
+            
+            where_sql = " AND ".join(where_clauses)
+            
+            # 先统计将被影响的记录数
+            count_sql = f"SELECT COUNT(*) FROM results WHERE {where_sql}"
+            cursor = db.conn.execute(count_sql, params)
+            count = cursor.fetchone()[0]
+            
+            if count == 0:
+                print("没有发现包含错误信息的记录。")
+                return
+            
+            print(f"发现 {count} 条包含错误信息的记录")
+            
+            if not args.force:
+                confirm = input(f"确定要清理这 {count} 条记录吗？(y/N): ")
+                if confirm.lower() != 'y':
+                    print("操作已取消。")
+                    return
+            
+            # 执行清理
+            if clear_recognition:
+                # 同时清除识别内容和评分
+                update_sql = f"UPDATE results SET recognized_text = NULL, score = NULL, grader_comment = NULL WHERE {where_sql}"
+            else:
+                # 只清除评分，保留识别内容
+                update_sql = f"UPDATE results SET score = NULL, grader_comment = NULL WHERE {where_sql}"
+            
+            cursor = db.conn.execute(update_sql, params)
+            affected_count = cursor.rowcount
+            
+            print(f"清理完成！成功清理了 {affected_count} 条包含错误信息的记录。")
+            
+    except Exception as e:
+        print(f"清理错误信息记录时出错: {e}")
+        logger.error(f"清理错误信息记录失败: {e}", exc_info=True)
+    finally:
+        if 'db' in locals():
+            db.close()
+
+
+def cmd_clear_grading_errors(args):
+    """专门清理阅卷失败的错误记录"""
+    exam_id = args.exam_id
+    question_id = args.question_id
+    
+    print(f"正在为考试 '{exam_id}' 清理阅卷失败的错误记录...")
+    
+    try:
+        db = DatabaseManager(DB_PATH)
+        with db.conn:
+            # 构建查询条件
+            where_clauses = ["exam_id = ?"]
+            params = [exam_id]
+            
+            if question_id is not None:
+                where_clauses.append("question_id = ?")
+                params.append(question_id)
+            
+            # 阅卷失败错误关键词
+            grading_error_keywords = [
+                "阅卷失败", "API调用失败", "RequestTimeOut", "Request timed out",
+                "API响应不是有效的JSON格式", "解析错误", "无法解析JSON",
+                "Error code: 400", "Error code: 500", "Error code: 429",
+                "timeout", "timed out", "网络连接", "API密钥", "服务状态"
+            ]
+            
+            error_conditions = []
+            for keyword in grading_error_keywords:
+                error_conditions.append("grader_comment LIKE ?")
+                params.append(f"%{keyword}%")
+            
+            where_clauses.append(f"({' OR '.join(error_conditions)})")
+            where_sql = " AND ".join(where_clauses)
+            
+            # 先统计将被影响的记录数
+            count_sql = f"SELECT COUNT(*) FROM results WHERE {where_sql}"
+            cursor = db.conn.execute(count_sql, params)
+            count = cursor.fetchone()[0]
+            
+            if count == 0:
+                print("没有发现阅卷失败的错误记录。")
+                return
+            
+            print(f"发现 {count} 条阅卷失败的错误记录")
+            
+            if not args.force:
+                confirm = input(f"确定要清理这 {count} 条阅卷失败记录吗？(y/N): ")
+                if confirm.lower() != 'y':
+                    print("操作已取消。")
+                    return
+            
+            # 执行清理 - 只清除评分，保留识别内容
+            update_sql = f"UPDATE results SET score = NULL, grader_comment = NULL WHERE {where_sql}"
+            cursor = db.conn.execute(update_sql, params)
+            affected_count = cursor.rowcount
+            
+            print(f"清理完成！成功清理了 {affected_count} 条阅卷失败的错误记录。")
+            
+    except Exception as e:
+        print(f"清理阅卷失败记录时出错: {e}")
+        logger.error(f"清理阅卷失败记录失败: {e}", exc_info=True)
+    finally:
+        if 'db' in locals():
+            db.close()
+
+
 def cmd_init_admin(args):
     """初始化管理员账户和批量创建用户"""
     # 检查数据库文件路径
@@ -410,6 +559,19 @@ def main():
     clear_scores_parser.add_argument("--student-id", type=int, help="仅清理指定学生的记录")
     clear_scores_parser.add_argument("--dry-run", action="store_true", help="仅显示将被清理的记录数，不实际执行")
 
+    # clear-error-records 命令
+    clear_error_parser = subparsers.add_parser("clear-error-records", help="清理包含错误信息的记录")
+    clear_error_parser.add_argument("exam_id", help="考试 ID")
+    clear_error_parser.add_argument("--question-id", type=int, help="仅清理指定题号的记录")
+    clear_error_parser.add_argument("--clear-recognition", action="store_true", help="同时清除识别内容")
+    clear_error_parser.add_argument("--force", action="store_true", help="跳过确认提示")
+
+    # clear-grading-errors 命令
+    clear_grading_parser = subparsers.add_parser("clear-grading-errors", help="专门清理阅卷失败的错误记录")
+    clear_grading_parser.add_argument("exam_id", help="考试 ID")
+    clear_grading_parser.add_argument("--question-id", type=int, help="仅清理指定题号的记录")
+    clear_grading_parser.add_argument("--force", action="store_true", help="跳过确认提示")
+
     # init-admin 命令
     init_admin_parser = subparsers.add_parser("init-admin", help="初始化管理员和基础用户")
     init_admin_parser.add_argument("--username", default="admin", help="管理员用户名 (默认: admin)")
@@ -437,6 +599,8 @@ def main():
         "deduplicate-images": cmd_deduplicate_images,
         "clear-mismatched-results": cmd_clear_mismatched_results,
         "clear-scores": cmd_clear_scores,
+        "clear-error-records": cmd_clear_error_records,
+        "clear-grading-errors": cmd_clear_grading_errors,
         "init-admin": cmd_init_admin,
         "reset-table": cmd_reset_table,
     }

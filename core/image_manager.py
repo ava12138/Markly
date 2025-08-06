@@ -6,7 +6,7 @@ Core Image Manager
 import logging
 from pathlib import Path
 from typing import List, Optional
-from db import get_student_by_id, get_student_question_image
+from db import get_student_by_id, get_student_question_image, get_student_original_image
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +17,7 @@ class ImageManager:
     """
 
     @staticmethod
-    def assign_image_to_question(exam_id: str, student_id: int, question_id: int) -> Optional[Path]:
+    def assign_image_to_question(exam_id: str, student_id: int, question_id: int, is_original: bool = False) -> Optional[Path]:
         """
         从数据库为特定学生和题目分配图片路径。
         
@@ -27,6 +27,7 @@ class ImageManager:
             exam_id: 考试ID。
             student_id: 学生ID。
             question_id: 题目ID (必须与图片文件名中的题号匹配)。
+            is_original: 是否返回原图片（密号_b.jpg），默认为False返回题号图片。
             
         Returns:
             单个图片文件的绝对路径，如果不存在则返回 None。
@@ -39,16 +40,24 @@ class ImageManager:
                 return None
             secret_code = student_info['secret_code']
 
-            # 2. 使用密号和题号获取图片路径
-            # get_student_question_image 在其内部处理路径拼接和文件存在性检查
-            image_path_str = get_student_question_image(
-                exam_id,
-                secret_code,
-                question_id
-            )
+            # 2. 根据参数选择获取图片路径的方法
+            if is_original:
+                # 获取原图片（密号_b.jpg）
+                image_path_str = get_student_original_image(
+                    exam_id,
+                    secret_code
+                )
+            else:
+                # 获取题号图片（密号_题号.jpg）
+                image_path_str = get_student_question_image(
+                    exam_id,
+                    secret_code,
+                    question_id
+                )
+            
             logger.info(f"image_path_str: {image_path_str}")
             if not image_path_str:
-                logger.debug(f"未找到考试='{exam_id}', 密号='{secret_code}', 题目ID='{question_id}' 对应的图片。")
+                logger.debug(f"未找到考试='{exam_id}', 密号='{secret_code}' 对应的图片。")
                 return None
             
             return Path(image_path_str)

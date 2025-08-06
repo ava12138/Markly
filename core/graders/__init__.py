@@ -69,6 +69,7 @@ def perform_grade(
     answers: List[str],
     mode: str,
     use_concurrent: bool = False,  # 新增参数，控制是否并发
+    task_id: str = None,  # 新增参数，用于取消检查
     **kwargs,
 ) -> List[GradeScore]:
     """
@@ -101,13 +102,13 @@ def perform_grade(
         logger.info(f"使用 {mode} 模式的阅卷器开始批量评分，共 {len(questions)} 道题。")
         # 根据use_concurrent参数决定是否并发
         if use_concurrent and hasattr(grader, 'grade_batch_concurrent'):
-            grading_tuples = grader.grade_batch_concurrent(questions, answers)
+            grading_tuples = grader.grade_batch_concurrent(questions, answers, task_id=task_id)
         elif not use_concurrent and hasattr(grader, 'grade_batch_concurrent'):
-            grading_tuples = grader.grade_single(questions, answers)
+            grading_tuples = grader.grade_single(questions, answers, task_id=task_id)
         elif hasattr(grader, 'grade_batch_concurrent'):
-            grading_tuples = grader.grade_batch_concurrent(questions, answers)
+            grading_tuples = grader.grade_batch_concurrent(questions, answers, task_id=task_id)
         else:
-            grading_tuples = grader.grade_single(questions, answers)
+            grading_tuples = grader.grade_single(questions, answers, task_id=task_id)
         
         # 转换为GradeScore对象
         grade_results = []

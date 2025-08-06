@@ -59,6 +59,26 @@ class APIClient:
         response.raise_for_status()
         return response
     
+    def get(self, endpoint: str, params: Dict[str, Any] = None, timeout: int = None) -> Dict[str, Any]:
+        """GET请求"""
+        response = self._request("GET", endpoint, params=params, timeout=timeout)
+        return response.json()
+    
+    def post(self, endpoint: str, json: Dict[str, Any] = None, timeout: int = None) -> Dict[str, Any]:
+        """POST请求"""
+        response = self._request("POST", endpoint, json=json, timeout=timeout)
+        return response.json()
+    
+    def put(self, endpoint: str, json: Dict[str, Any] = None, timeout: int = None) -> Dict[str, Any]:
+        """PUT请求"""
+        response = self._request("PUT", endpoint, json=json, timeout=timeout)
+        return response.json()
+    
+    def delete(self, endpoint: str, timeout: int = None) -> Dict[str, Any]:
+        """DELETE请求"""
+        response = self._request("DELETE", endpoint, timeout=timeout)
+        return response.json()
+    
     # ==================== 认证相关API ====================
     
     def login(self, username: str, password: str) -> Dict[str, Any]:
@@ -234,7 +254,6 @@ class APIClient:
         response = self._request("GET", f"/exams/{exam_id}")
         return response.json()  # 返回字典格式的试卷数据
 
-    
     def record_ocr(
         self, 
         exam_id: str, 
@@ -257,12 +276,24 @@ class APIClient:
     
     def clear_mismatched_data(
         self,
-        exam_id: str
+        exam_id: str,
+        question_id: Optional[int] = None,
+        compare_flag: Optional[int] = None,
+        clear_recognition: bool = False
     ) -> Dict[str, Any]:
         """清空质量对比中不一致的数据"""
+        params = {}
+        if question_id is not None:
+            params["question_id"] = question_id
+        if compare_flag is not None:
+            params["compare_flag"] = compare_flag
+        if clear_recognition:
+            params["clear_recognition"] = clear_recognition
+            
         response = self._request(
             "POST",
-            f"/stats/quality-comparison/{exam_id}/clear-mismatched"
+            f"/stats/quality-comparison/{exam_id}/clear-mismatched",
+            params=params
         )
         return response.json()
     
@@ -336,12 +367,13 @@ class APIClient:
         response = self._request("GET", f"/images/{exam_id}")
         return response.json().get("images", [])
 
-    def assign_image(self, exam_id: str, student_id: int, question_id: int) -> Optional[str]:
+    def assign_image(self, exam_id: str, student_id: int, question_id: int, is_original: bool = False) -> Optional[str]:
         """为指定题目分配图片路径"""
         payload = {
             "exam_id": exam_id,
             "student_id": student_id,
             "question_id": question_id,
+            "is_original": is_original,
         }
         response = self._request("POST", "/images/assign-image", json=payload)
         return response.json().get("path")
@@ -350,6 +382,36 @@ class APIClient:
         """获取未识别图片列表"""
         response = self._request("GET", f"/images/unrecognized/{exam_id}")
         return response.json().get("images", [])
+
+    def batch_ocr_recognition(
+        self,
+        *,
+        exam_id: str,
+        mode: str = "local",
+        user_id: int = None,
+        timeout: int = None,
+    ) -> Dict[str, Any]:
+        """
+        批量处理指定考试的所有未识别图片（串行识别）。
+        长任务，支持自定义timeout。
+        该方法会调用后端/ocr/batch接口，自动按图片分组识别，并将结果写入数据库。
+
+        Args:
+            exam_id (str): 考试ID
+            mode (str): 识别模式，默认"local"
+            user_id (int, 可选): 操作用户ID，用于记录历史
+        Returns:
+            Dict[str, Any]: 批量处理结果，包含成功/失败统计和详细结果
+        Raises:
+            requests.HTTPError: 网络或后端异常时抛出
+        """
+        payload = {
+            "exam_id": exam_id,
+            "mode": mode,
+            "user_id": user_id,
+        }
+        response = self._request("POST", "/ocr/batch", json=payload, timeout=timeout or self.long_timeout)
+        return response.json()
     
     def batch_grade(
         self,
@@ -431,28 +493,74 @@ class APIClient:
     
     # ==================== 任务控制API ====================
     
-    def stop_ocr_service(self) -> Dict[str, Any]:
-        """停止OCR服务"""
-        response = self._request("POST", "/control/stop-ocr")
+    def get_task_status(self, task_id: str) -> Dict[str, Any]:
+        """获取任务状态"""
+        response = self._request("GET", f"/tasks/{task_id}")
         return response.json()
     
-    def restart_ocr_service(self) -> Dict[str, Any]:
-        """重启OCR服务"""
-        response = self._request("POST", "/control/restart-ocr")
+    def get_task_progress(self, task_id: str) -> Dict[str, Any]:
+        """获取任务进度"""
+        response = self._request("GET", f"/tasks/{task_id}/progress")
         return response.json()
     
-    def get_ocr_service_status(self) -> Dict[str, Any]:
-        """获取OCR服务状态"""
-        response = self._request("GET", "/control/ocr-status")
+    def cancel_task(self, task_id: str, force: bool = False) -> Dict[str, Any]:
+        """取消任务"""
+        params = {"force": force} if force else {}
+        response = self._request("DELETE", f"/tasks/{task_id}", params=params)
         return response.json()
     
-    def abort_batch_grade(self, exam_id: str, user_id: int) -> Dict[str, Any]:
-        """终止批量评分任务"""
-        payload = {"exam_id": exam_id, "user_id": user_id}
-        response = self._request("POST", "/control/grade-abort", json=payload)
+    def delete_task(self, task_id: str) -> Dict[str, Any]:
+        """删除任务"""
+        response = self._request("DELETE", f"/tasks/{task_id}/delete")
+        return response.json()
+    
+    def pause_task(self, task_id: str) -> Dict[str, Any]:
+        """暂停任务"""
+        response = self._request("PUT", f"/tasks/{task_id}/pause")
+        return response.json()
+    
+    def resume_task(self, task_id: str) -> Dict[str, Any]:
+        """恢复任务"""
+        response = self._request("PUT", f"/tasks/{task_id}/resume")
+        return response.json()
+    
+    def list_tasks(
+        self,
+        status: Optional[str] = None,
+        task_type: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0
+    ) -> Dict[str, Any]:
+        """获取任务列表"""
+        params = {"limit": limit, "offset": offset}
+        if status:
+            params["status"] = status
+        if task_type:
+            params["task_type"] = task_type
+        response = self._request("GET", "/tasks/", params=params)
+        return response.json()
+    
+    def get_user_tasks(self, user_id: int) -> Dict[str, Any]:
+        """获取用户的任务列表"""
+        response = self._request("GET", f"/users/{user_id}/tasks")
+        return response.json()
+    
+    def get_task_stats(self) -> Dict[str, Any]:
+        """获取任务统计信息"""
+        response = self._request("GET", "/tasks/stats/overview")
+        return response.json()
+    
+    def cleanup_completed_tasks(self) -> Dict[str, Any]:
+        """清理已完成的任务"""
+        response = self._request("DELETE", "/tasks/")
+        return response.json()
+    
+    def cleanup_invalid_tasks(self, max_pending_time: int = 300) -> Dict[str, Any]:
+        """清理无效任务"""
+        params = {"max_pending_time": max_pending_time}
+        response = self._request("DELETE", "/tasks/cleanup/invalid", params=params)
         return response.json()
 
-    
 # 全局API客户端实例
 api_client = APIClient()
 

@@ -8,7 +8,7 @@ from typing import Tuple
 import streamlit as st
 from PIL import Image
 
-from utils.session_manager import SessionManager
+from services.session_service import SessionManager
 from utils.image_utils import preprocess_image
 
 from .base_components import BaseUIComponents

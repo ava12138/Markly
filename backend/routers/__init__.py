@@ -10,7 +10,7 @@ from .ocr import router as ocr_router
 from .grade import router as grade_router
 from .stats import router as stats_router
 from .config import router as config_router
-from .control import router as control_router
+from .tasks import router as tasks_router
 
 # The __all__ variable is not strictly necessary for FastAPI,
 # but it's good practice for package-level exports.
@@ -25,5 +25,5 @@ __all__ = [
     "grade_router",
     "stats_router",
     "config_router",
-    "control_router",
+    "tasks_router",
 ] 

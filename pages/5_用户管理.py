@@ -16,10 +16,9 @@ project_root = Path(__file__).parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from utils.auth_manager import auth_manager
-from utils.api_client import api_client
+from services.auth_service import auth_manager
+from services import AuthManager, SessionManager
 from ui.auth_components import AuthUIComponents as AuthUI
-from utils.session_manager import SessionManager
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -40,7 +39,7 @@ def get_users() -> List[Dict[str, Any]]:
     if 'user_list' not in st.session_state:
         try:
             # active_only=False 显示所有用户（含停用）
-            st.session_state.user_list = api_client.list_users(active_only=False)
+            st.session_state.user_list = AuthManager.list_users(active_only=False)
         except Exception as e:
             st.error(f"获取用户列表失败: {e}")
             st.session_state.user_list = []
@@ -103,7 +102,7 @@ def render_edit_user_section(users: List[Dict[str, Any]]):
         if st.form_submit_button("更新用户"):
             updates = {"role": new_role, "is_active": new_is_active}
             try:
-                api_client.update_user(selected_user_id, **updates)
+                AuthManager.update_user(selected_user_id, **updates)
                 st.success("用户信息更新成功！")
                 del st.session_state.user_list # 清除缓存
                 st.rerun()
@@ -123,7 +122,7 @@ def render_delete_user_section(users: List[Dict[str, Any]]):
     delete_user_id = user_options[delete_user_key]
     if st.button("🗑️ 删除此用户", type="secondary"):
         try:
-            api_client.delete_user(delete_user_id)
+            AuthManager.delete_user(delete_user_id)
             st.success("用户删除成功！")
             del st.session_state.user_list # 清除缓存
             st.rerun()
@@ -147,7 +146,7 @@ def render_add_user_tab():
             if new_username and new_password:
                 try:
                     # 注意：注册API可能不直接支持设置角色，这里简化处理
-                    api_client.register(new_username, new_password)
+                    AuthManager.register(new_username, new_password)
                     st.success("用户创建成功！请在用户列表进行角色修改。")
                     del st.session_state.user_list # 清除缓存
                     st.rerun()
@@ -173,7 +172,7 @@ def render_history_tab(users: List[Dict[str, Any]]):
 
     user_id = user_options[selected_key]
     try:
-        history = api_client.get_user_grading_history(user_id)
+        history = AuthManager.get_user_grading_history(user_id)
         if not history:
             st.info("该用户暂无操作历史。")
             return
@@ -206,7 +205,7 @@ def display_user_management_page():
     auth_manager.require_role("admin")
     
     # 显示统一的页面用户信息
-    AuthUI.show_user_info_topbar()
+    AuthUI.show_unified_user_info_bar()
 
     # 获取用户列表
     users = get_users()

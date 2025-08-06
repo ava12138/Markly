@@ -1,18 +1,23 @@
 from __future__ import annotations
 
 import logging
+import os
 from io import BytesIO
+from typing import List, Dict, Any
+import time
+from pathlib import Path
 
-from fastapi import APIRouter, Form, HTTPException
+from fastapi import APIRouter, Form, HTTPException, BackgroundTasks
 from PIL import Image
 
 logger = logging.getLogger(__name__)  # 添加logger
 
-from core.ocr import perform_ocr
+from core.ocr import perform_ocr, perform_ocr_batch
+from core.task_manager import task_manager
 from utils.image_utils import base64_to_bytes
 from schemas import OcrResult
-from db import upsert_ocr_result
-from backend.schemas import OCRResponse, OCRRequest, UpsertOcrRequest
+from db import upsert_ocr_result, get_unrecognized_images
+from backend.schemas import OCRResponse, OCRRequest, UpsertOcrRequest, BatchRecognitionRequest, TaskStartResponse
 
 router = APIRouter(
     prefix="/ocr",
@@ -25,6 +30,8 @@ async def ocr_recognize(req: OCRRequest):
     使用统一的OCRRequest模型处理OCR识别请求。
     保持与Grade接口一致的设计模式。
     """
+    start_time = time.time()
+    
     # 解码 base64 -> bytes
     try:
         img_bytes = base64_to_bytes(req.image_b64)
@@ -34,7 +41,78 @@ async def ocr_recognize(req: OCRRequest):
 
     internal_mode = "local" if req.mode == "remote" else req.mode
     text = perform_ocr(image, internal_mode, question_type=req.question_type)
+    
+    elapsed_time = time.time() - start_time
+    logger.info(f"单次OCR识别完成，耗时: {elapsed_time:.2f}秒")
+    
     return OCRResponse(text=text)
+
+
+@router.post("/batch", response_model=TaskStartResponse, summary="批量处理未识别数据")
+async def batch_ocr_recognition(
+    req: BatchRecognitionRequest,
+    background_tasks: BackgroundTasks
+):
+    """
+    异步批量处理指定考试的所有未识别数据。
+    立即返回任务ID，实际处理在后台进行。
+    Args:
+        req: 包含考试ID、OCR模式和用户ID的请求
+        background_tasks: FastAPI后台任务管理器
+    Returns:
+        立即返回任务ID，实际处理在后台进行
+    """
+    logger.info(f"开始异步批量OCR识别任务: 考试ID={req.exam_id}, 模式={req.mode}")
+    
+    # 1. 获取未识别数据
+    unrecognized_images = get_unrecognized_images(req.exam_id)
+    if not unrecognized_images:
+        return TaskStartResponse(
+            task_id="",
+            status="no_data",
+            message="没有找到未识别的图片"
+        )
+    
+    # 2. 创建任务 - 立即创建，不等待数据计算
+    task_id = task_manager.create_task(
+        task_type="ocr_batch",
+        total_items=len(unrecognized_images),  # 直接设置正确的总数
+        user_id=req.user_id,
+        exam_id=req.exam_id,
+        parameters={
+            "mode": req.mode,
+            "batch_size": int(os.getenv("OCR_BATCH_SIZE", "8"))
+        }
+    )
+    
+    # 3. 启动后台任务
+    background_tasks.add_task(
+        _process_ocr_batch_async,
+        task_id=task_id,
+        unrecognized_images=unrecognized_images,
+        exam_id=req.exam_id,
+        mode=req.mode,
+        user_id=req.user_id
+    )
+    
+    # 4. 立即返回，不等待后台任务启动
+    logger.info(f"异步批量OCR任务已启动: task_id={task_id}")
+    
+    return TaskStartResponse(
+        task_id=task_id,
+        status="started",
+        message="任务已启动，请通过task_id查询进度"
+    )
+
+
+@router.get("/progress/{task_id}", summary="获取批量处理进度")
+async def get_batch_progress(task_id: str):
+    """获取批量OCR处理的进度信息"""
+    progress = task_manager.get_progress(task_id)
+    if not progress:
+        raise HTTPException(status_code=404, detail="未找到该任务")
+    return progress
+
 
 @router.put("/", response_model=OCRResponse, summary="保存OCR结果")
 async def upsert_ocr_result_endpoint(req: UpsertOcrRequest):
@@ -54,3 +132,218 @@ async def upsert_ocr_result_endpoint(req: UpsertOcrRequest):
         router.logger.error("写入 OCR 结果失败: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=f"写入 OCR 结果失败: {exc}")
     return OCRResponse(text=req.text)
+
+async def _process_ocr_batch_async(
+    task_id: str,
+    unrecognized_images: List[Dict[str, Any]],
+    exam_id: str,
+    mode: str,
+    user_id: int
+):
+    """
+    异步处理OCR批量任务
+    
+    Args:
+        task_id: 任务ID
+        unrecognized_images: 未识别图片列表
+        exam_id: 考试ID
+        mode: OCR模式
+        user_id: 用户ID
+    """
+    try:
+        # 启动任务（总数已在创建时设置）
+        task_manager.start_task(task_id)
+        
+        # 配置参数
+        BATCH_SIZE = int(os.getenv("OCR_BATCH_SIZE", "8"))
+        TASK_TIMEOUT = 350
+        MAX_RETRIES = 1
+        
+        # 批量处理
+        all_results = []
+        all_errors = []
+        success_count = 0
+        failed_count = 0
+        batch = []
+        
+        for item in unrecognized_images:
+            # 检查任务是否被取消
+            if task_manager.is_cancelled(task_id):
+                logger.info(f"任务 {task_id} 被取消")
+                return
+            
+            # 检查任务是否被暂停
+            if task_manager.is_paused(task_id):
+                logger.info(f"任务 {task_id} 已暂停，等待恢复...")
+                while task_manager.is_paused(task_id) and not task_manager.is_cancelled(task_id):
+                    import asyncio
+                    await asyncio.sleep(1)  # 等待1秒后重新检查
+                if task_manager.is_cancelled(task_id):
+                    return
+            
+            batch.append(item)
+            if len(batch) == BATCH_SIZE:
+                try:
+                    # 处理当前批次
+                    batch_results, batch_errors, batch_success, batch_failed = _process_ocr_batch_optimized(
+                        batch, exam_id, mode, user_id, TASK_TIMEOUT, MAX_RETRIES, task_id
+                    )
+                    all_results.extend(batch_results)
+                    all_errors.extend(batch_errors)
+                    success_count += batch_success
+                    failed_count += batch_failed
+                    
+                    # 更新进度
+                    task_manager.update_progress(task_id, len(batch), batch_success, batch_failed)
+                    
+                    logger.info(f"批次处理完成: 成功 {batch_success} 条, 失败 {batch_failed} 条")
+                    
+                except Exception as e:
+                    logger.error(f"处理批次时出错: {str(e)}")
+                    all_errors.append(f"处理批次时出错: {str(e)}")
+                    failed_count += len(batch)
+                    task_manager.update_progress(task_id, len(batch), 0, len(batch))
+                batch = []
+        
+        # 处理剩余不足BATCH_SIZE的
+        if batch:
+            try:
+                batch_results, batch_errors, batch_success, batch_failed = _process_ocr_batch_optimized(
+                    batch, exam_id, mode, user_id, TASK_TIMEOUT, MAX_RETRIES, task_id
+                )
+                all_results.extend(batch_results)
+                all_errors.extend(batch_errors)
+                success_count += batch_success
+                failed_count += batch_failed
+                
+                # 更新进度
+                task_manager.update_progress(task_id, len(batch), batch_success, batch_failed)
+                
+                logger.info(f"最后批次处理完成: 成功 {batch_success} 条, 失败 {batch_failed} 条")
+                
+            except Exception as e:
+                logger.error(f"处理最后批次时出错: {str(e)}")
+                all_errors.append(f"处理最后批次时出错: {str(e)}")
+                failed_count += len(batch)
+                task_manager.update_progress(task_id, len(batch), 0, len(batch))
+
+        logger.info(f"异步批量OCR识别完成: task_id={task_id}, 成功 {success_count} 条, 失败 {failed_count} 条")
+        
+    except Exception as e:
+        error_msg = f"异步批量OCR识别任务失败: {str(e)}"
+        logger.error(error_msg)
+        task_manager.mark_task_failed(task_id, error_msg)
+
+
+def _process_ocr_batch_optimized(
+    batch: List[Dict[str, Any]], 
+    exam_id: str, 
+    mode: str, 
+    user_id: int,
+    timeout: int,
+    max_retries: int,
+    task_id: str = None
+) -> tuple[List[Dict], List[str], int, int]:
+    """
+    优化的批处理OCR处理函数，使用真正的批处理推理
+    
+    Returns:
+        (results, errors, success_count, failed_count)
+    """
+    results = []
+    errors = []
+    success_count = 0
+    failed_count = 0
+    
+    # 准备批量数据
+    images = []
+    question_types = []
+    item_info = []  # 保存每个item的信息用于结果映射
+    
+    for item in batch:
+        student_id = item['student_id']
+        question_id = item['question_id']
+        full_path = item['full_path']
+        question_type = item['question_type']
+        
+        # 检查图片文件
+        img_path = Path(full_path)
+        if not img_path.exists():
+            logger.warning(f"图片文件不存在: {full_path}")
+            errors.append(f"学生{student_id}-题目{question_id}: 图片文件不存在")
+            failed_count += 1
+            continue
+        
+        # 检查图片大小
+        file_size = img_path.stat().st_size / (1024 * 1024)  # MB
+        if file_size > 10:  # 大于10MB的图片
+            logger.warning(f"图片文件过大: {file_size:.2f}MB - {full_path}")
+        
+        try:
+            # 读取图片数据
+            with open(img_path, 'rb') as f:
+                img_bytes = f.read()
+            
+            image = Image.open(BytesIO(img_bytes))
+            images.append(image)
+            question_types.append(question_type)
+            item_info.append({
+                'student_id': student_id,
+                'question_id': question_id,
+                'question_type': question_type
+            })
+            
+        except Exception as e:
+            logger.error(f"处理图片失败: 学生 {student_id}, 题目 {question_id}, 错误: {e}")
+            errors.append(f"学生{student_id}-题目{question_id}: 图片处理失败")
+            failed_count += 1
+    
+    if not images:
+        return results, errors, success_count, failed_count
+    
+    # 批量OCR识别
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        
+        def execute_batch_ocr_task():
+            internal_mode = "local" if mode == "remote" else mode
+            return perform_ocr_batch(images, internal_mode, question_types=question_types, task_id=task_id)
+        
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(execute_batch_ocr_task)
+            try:
+                batch_texts = future.result(timeout=timeout)
+            except TimeoutError:
+                raise TimeoutError(f"批量任务超时 ({timeout}秒)")
+        
+        # 处理批量识别结果
+        for i, (text, info) in enumerate(zip(batch_texts, item_info)):
+            try:
+                result = OcrResult(
+                    exam_id=exam_id,
+                    student_id=info['student_id'],
+                    question_id=info['question_id'],
+                    recognized_text=text,
+                )
+                upsert_ocr_result(result, user_id=user_id)
+                
+                results.append({
+                    "student_id": info['student_id'],
+                    "question_id": info['question_id'],
+                    "recognized_text": text[:50] + "..." if len(text) > 50 else text
+                })
+                
+                logger.info(f"✅ 批量识别成功: 学生 {info['student_id']}, 题目 {info['question_id']}")
+                success_count += 1
+                
+            except Exception as db_exc:
+                logger.error(f"批量OCR识别后写入数据库失败: {db_exc}", exc_info=True)
+                errors.append(f"学生{info['student_id']}-题目{info['question_id']}: DB写入失败")
+                failed_count += 1
+                
+    except Exception as e:
+        logger.error(f"批量OCR识别失败: {e}")
+        errors.append(f"批量OCR识别失败: {str(e)}")
+        failed_count += len(images)
+    
+    return results, errors, success_count, failed_count
