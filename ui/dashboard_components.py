@@ -268,20 +268,19 @@ class DashboardUIComponents:
                 st.code(str(e))
 
     @staticmethod
-    def show_grading_status():
+    def show_grading_status(selected_exam_id: str = None):
         """显示阅卷情况统计"""
         try:
-            # 获取试卷列表
-            exams = ExamService.list_exams()
-            
-            if not exams:
-                st.warning("暂无可用试卷")
-                return
-            
-            # 试卷选择
-            exam_options = {f"{exam.get('name', exam.get('exam_id', 'unknown'))}": exam.get("exam_id", "unknown") for exam in exams}
-            selected_exam_name = st.selectbox("选择试卷", list(exam_options.keys()), key="grading_status_exam_selector")
-            selected_exam_id = exam_options[selected_exam_name]
+            # 如果没有传入试卷ID，使用全局选择器
+            if selected_exam_id is None:
+                from ui.global_components import GlobalUIComponents
+                selected_exam_id = GlobalUIComponents.create_global_exam_selector(
+                    label="选择试卷",
+                    key="grading_status_exam_selector"
+                )
+                if not selected_exam_id:
+                    st.warning("请先选择试卷")
+                    return
             
             # 获取阅卷情况统计
             gstats = GradingService.get_grading_status_stats(selected_exam_id)

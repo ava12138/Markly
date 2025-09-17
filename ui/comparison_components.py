@@ -8,6 +8,8 @@ from services import ComparisonService
 import logging
 from typing import Optional
 
+from services.exam_service import ExamService
+
 logger = logging.getLogger(__name__)
 
 class ComparisonUIComponents:
@@ -143,25 +145,37 @@ class ComparisonUIComponents:
             st.caption(f"📅 最后更新: {time.strftime('%H:%M:%S')}")
     
     @staticmethod
-    def show_quality_comparison():
+    def show_quality_comparison(selected_exam_id: str = None):
         """
         展示人工阅卷与智慧阅卷分数对比，包括总分比较、逐题比较和统计信息。
         比较结果：1=一致（绿色），0=不一致（红色），2=阈值内（橙色）。
+        
+        Args:
+            selected_exam_id: 选中的试卷ID，如果为None则使用全局选择器
         """  
         st.markdown("## 阅卷一致性质量对比")
 
-        # 获取试卷列表
-        exams = ComparisonService.get_exam_list()
-        if not exams:
-            st.warning("暂无可用试卷")
-            return
-        
-        exam_options = ComparisonService.build_exam_options(exams)
-        selected_exam_name = st.selectbox("选择试卷", list(exam_options.keys()), key="quality_exam_selector")
-        selected_exam_id = exam_options[selected_exam_name]
+        # 如果没有传入试卷ID，使用全局选择器
+        if selected_exam_id is None:
+            from ui.global_components import GlobalUIComponents
+            selected_exam_id = GlobalUIComponents.create_global_exam_selector(
+                label="选择试卷",
+                key="comparison_exam_selector"
+            )
+            if not selected_exam_id:
+                st.warning("请先选择试卷")
+                return
         
         # 保存当前选中的试卷ID到session state
         st.session_state['current_exam_id'] = selected_exam_id
+
+        # 专门获取全局统计（标准大厂架构）
+        try:
+            global_response = ComparisonService.get_comparison_global_stats(selected_exam_id)
+            cached_global_stats = global_response.get("global_stats", {})
+        except Exception as e:
+            st.error(f"获取全局统计失败: {e}")
+            cached_global_stats = {}
 
         # 总分比较区域
         st.markdown("### 📊 总分比较（人工 vs 智慧阅卷）")
@@ -179,16 +193,55 @@ class ComparisonUIComponents:
             with col4:
                 secret_code_search = st.text_input("搜索学生密号", key="total_secret_code_search", placeholder="输入密号搜索")
         
+        # 检测筛选条件变化，清除分页缓存
+        current_filter_state = f"{total_flag}_{secret_code_search}_{total_page_size}"
+        filter_cache_key = f"total_filter_state_{selected_exam_id}"
+        if st.session_state.get(filter_cache_key) != current_filter_state:
+            # 筛选条件变了，清除分页缓存
+            cache_key_total = f"total_pages_cache_{selected_exam_id}"
+            if cache_key_total in st.session_state:
+                del st.session_state[cache_key_total]
+            st.session_state[filter_cache_key] = current_filter_state
+        
         # 获取总分数据
-        page_data = ComparisonService.get_comparison_page_data(
-            selected_exam_id,
-            total_flag, total_page_num, total_page_size,
-            None, 1, 10,  # 保持逐题默认
-            secret_code_search if secret_code_search.strip() else None
-        )
+        total_secret_codes = [secret_code_search] if secret_code_search and secret_code_search.strip() else None
+        total_compare_flags = [total_flag] if total_flag is not None else None
+        
+        try:
+            # 使用快速分页API获取总分数据（标准大厂架构）
+            total_response = ComparisonService.get_comparison_data(
+                exam_id=selected_exam_id,
+                comparison_type="total",
+                compare_flags=total_compare_flags,
+                secret_codes=total_secret_codes,
+                page=total_page_num,
+                page_size=total_page_size,
+                order_by="secret_code",
+                order_desc=False
+            )
+        except Exception as e:
+            st.error(f"🚨 获取总分数据失败: {e}")
+            st.write(f"📋 请求参数: comparison_type=total, page={total_page_num}, page_size={total_page_size}")
+            return
     
-        # 总分统计指标 - 现代设计风格
-        total_stats = page_data["total_stats"]
+        # 总分统计指标 - 直接使用后端返回的结构化数据
+        comparison_type_stats = cached_global_stats.get("comparison_type_stats", {})
+        total_flag_stats = comparison_type_stats.get("total", {})
+        
+        # 直接使用后端计算好的数据，避免前端重复计算
+        total_stats = {
+            "total_count": total_flag_stats.get("total_count", 0),
+            "match_count": total_flag_stats.get("match_count", 0),
+            "threshold_count": total_flag_stats.get("threshold_count", 0), 
+            "mismatch_count": total_flag_stats.get("mismatch_count", 0),
+            "anomaly_count": total_flag_stats.get("absent_count", 0),  # absent_count对应异常
+            "match_rate": total_flag_stats.get("match_rate", 0.0) / 100,  # 后端返回百分比，前端转为小数
+            "threshold_rate": (total_flag_stats.get("threshold_count", 0) / total_flag_stats.get("total_count", 1)) if total_flag_stats.get("total_count", 0) > 0 else 0.0,
+            "mismatch_rate": total_flag_stats.get("mismatch_rate", 0.0) / 100,  # 后端返回百分比，前端转为小数
+            "anomaly_rate": (total_flag_stats.get("absent_count", 0) / total_flag_stats.get("total_count", 1)) if total_flag_stats.get("total_count", 0) > 0 else 0.0,
+        }
+
+        # 使用现代化设计的统计卡片
         col1, col2, col3, col4, col5 = st.columns(5)
         
         # 现代设计风格的统计卡片
@@ -235,7 +288,7 @@ class ComparisonUIComponents:
             line-height: 1;
         }}
         .metric-delta {{
-            font-size: 11px;
+            font-size: 14px;
             font-weight: 600;
             padding: 4px 8px;
             border-radius: 12px;
@@ -291,7 +344,54 @@ class ComparisonUIComponents:
             """)
         
         # 总分结果表格
-        st.write(f"共 {page_data['total_total']} 条，当前第 {total_page_num}/{page_data['total_total_pages']} 页")
+        total_pagination = total_response.get("pagination", {})
+        total_items = total_response.get("items", [])
+        
+        # 智能分页显示与缓存（解决Streamlit重新运行问题）
+        total_records = total_pagination.get('total_records', 0)
+        total_pages = total_pagination.get('total_pages', 1)
+        has_next = total_pagination.get('has_next', False)
+        
+        # 缓存分页信息到session state
+        cache_key_total = f"total_pages_cache_{selected_exam_id}"
+        if total_records != -1:
+            # 第一页获得了准确数据，缓存起来
+            st.session_state[cache_key_total] = {
+                'total_records': total_records,
+                'total_pages': total_pages
+            }
+            st.write(f"共 {total_records} 条，第 {total_page_num}/{total_pages} 页")
+        else:
+            # 快速分页模式，尝试使用缓存
+            cached_info = st.session_state.get(cache_key_total, {})
+            cached_total_pages = cached_info.get('total_pages', None)
+            cached_total_records = cached_info.get('total_records', None)
+            
+            if cached_total_pages and cached_total_records:
+                # 有缓存信息，显示准确页数
+                st.write(f"共 {cached_total_records} 条，第 {total_page_num}/{cached_total_pages} 页")
+            else:
+                # 无缓存，使用智能显示
+                if has_next:
+                    st.write(f"第 {total_page_num}/多页，显示 {len(total_items)} 条数据")
+                else:
+                    if total_page_num == 1:
+                        st.write(f"第 {total_page_num}/1页，显示 {len(total_items)} 条数据")
+                    else:
+                        st.write(f"第 {total_page_num}/{total_page_num}页，显示 {len(total_items)} 条数据")
+        
+        # 转换API数据为DataFrame格式
+        import pandas as pd
+        df_total_page = pd.DataFrame([
+            {
+                "secret_code": item["secret_code"],
+                "manual_score": item["manual_score"],
+                "ai_score": item["ai_score"],
+                "比对": '✔' if item["compare_flag"]==1 else ('⚠' if item["compare_flag"]==2 else ('🚨' if item["compare_flag"]==3 else '✘'))
+            }
+            for item in total_items
+        ])
+        
         def color_flag_map(v):
             if v == '✔':
                 return 'background-color: #d4edda; color: #218838'
@@ -302,24 +402,50 @@ class ComparisonUIComponents:
             elif v == '🚨':
                 return 'background-color: #e6d7f3; color: #6f42c1'
             return ''
-        styled = page_data['df_total_page'][['secret_code', 'manual_score', 'ai_score', '比对']].style.map(
-            color_flag_map, subset=['比对']
-        )
-        st.dataframe(styled, use_container_width=True, hide_index=True)
+        
+        if not df_total_page.empty:
+            styled = df_total_page[['secret_code', 'manual_score', 'ai_score', '比对']].style.map(
+                color_flag_map, subset=['比对']
+            )
+            st.dataframe(styled, use_container_width=True, hide_index=True)
+        else:
+            st.info("没有符合条件的总分对比数据")
         
         st.divider()
         
-        # 逐题比较区域
-        st.markdown("### 📋 逐题比较（人工 vs 智慧阅卷）")
+        # 逐题比较区域（详细数据和筛选）
+        st.markdown("### 📋 逐题比较详情（可筛选）")
+        
+        # 获取可用题号列表（从试卷信息中直接获取，避免不必要的API调用）
+        try:
+            exam_paper = ExamService.get_exam_paper(selected_exam_id)
+            questions = exam_paper.get("questions", [])
+            
+            
+            # 尝试不同的字段名
+            if questions and len(questions) > 0:
+                first_q = questions[0]
+                if "question_id" in first_q:
+                    available_question_ids = sorted([q["question_id"] for q in questions])
+                elif "id" in first_q:
+                    available_question_ids = sorted([q["id"] for q in questions])
+                else:
+                    st.warning(f"未找到题号字段，可用字段: {list(first_q.keys())}")
+                    available_question_ids = []
+            else:
+                available_question_ids = []
+        except Exception as e:
+            st.warning(f"获取题号列表失败: {e}")
+            available_question_ids = []
         
         # 逐题筛选控件
         with st.container(border=True):
             col1, col2, col3, col4, col5 = st.columns(5)
             with col1:
+                flag_map = {"全部": None, "一致": 1, "阈值内": 2, "不一致": 0, "异常": 3}
                 item_flag = flag_map[st.selectbox("结果筛选", list(flag_map.keys()), key="item_flag_filter")]
             with col2:
-                # 题号筛选
-                available_question_ids = page_data.get("available_question_ids", [])
+                # 题号筛选 - 直接使用从试卷信息获取的题号列表
                 question_options = ["全部"] + [str(qid) for qid in available_question_ids]
                 selected_question = st.selectbox("题号筛选", question_options, key="question_id_filter")
                 question_id = None if selected_question == "全部" else int(selected_question)
@@ -330,17 +456,56 @@ class ComparisonUIComponents:
             with col5:
                 item_secret_code_search = st.text_input("搜索学生密号", key="item_secret_code_search", placeholder="输入密号搜索")
         
-        # 获取逐题数据
-        page_data = ComparisonService.get_comparison_page_data(
-            selected_exam_id,
-            total_flag, total_page_num, total_page_size,
-            item_flag, item_page_num, item_page_size,
-            item_secret_code_search if item_secret_code_search.strip() else None,
-            question_id
-        )
+        # 检测逐题筛选条件变化，清除分页缓存
+        current_item_filter_state = f"{item_flag}_{question_id}_{item_secret_code_search}_{item_page_size}"
+        item_filter_cache_key = f"item_filter_state_{selected_exam_id}"
+        if st.session_state.get(item_filter_cache_key) != current_item_filter_state:
+            # 筛选条件变了，清除分页缓存
+            cache_key_item = f"item_pages_cache_{selected_exam_id}"
+            if cache_key_item in st.session_state:
+                del st.session_state[cache_key_item]
+            st.session_state[item_filter_cache_key] = current_item_filter_state
         
-        # 逐题统计指标 - 现代设计风格
-        item_stats = page_data["item_stats"]
+        # 获取逐题数据
+        item_secret_codes = [item_secret_code_search] if item_secret_code_search and item_secret_code_search.strip() else None
+        item_compare_flags = [item_flag] if item_flag is not None else None
+        item_question_ids = [question_id] if question_id is not None else None
+        
+        try:
+            # 使用快速分页API获取逐题数据（标准大厂架构）
+            item_response = ComparisonService.get_comparison_data(
+                exam_id=selected_exam_id,
+                comparison_type="item",
+                compare_flags=item_compare_flags,
+                question_ids=item_question_ids,
+                secret_codes=item_secret_codes,
+                page=item_page_num,
+                page_size=item_page_size,
+                order_by="secret_code",
+                order_desc=False
+            )
+        except Exception as e:
+            st.error(f"🚨 获取逐题数据失败: {e}")
+            st.write(f"📋 请求参数: comparison_type=item, page={item_page_num}, page_size={item_page_size}")
+            st.write(f"📋 筛选条件: question_ids={item_question_ids}, compare_flags={item_compare_flags}")
+            return
+        
+        # 逐题统计指标 - 直接使用后端返回的结构化数据  
+        item_flag_stats = comparison_type_stats.get("item", {})
+        
+        # 直接使用后端计算好的数据，避免前端重复计算
+        item_stats = {
+            "total_count": item_flag_stats.get("total_count", 0),
+            "match_count": item_flag_stats.get("match_count", 0),
+            "threshold_count": item_flag_stats.get("threshold_count", 0),
+            "mismatch_count": item_flag_stats.get("mismatch_count", 0),
+            "anomaly_count": item_flag_stats.get("absent_count", 0),  # absent_count对应异常
+            "match_rate": item_flag_stats.get("match_rate", 0.0) / 100,  # 后端返回百分比，前端转为小数
+            "threshold_rate": (item_flag_stats.get("threshold_count", 0) / item_flag_stats.get("total_count", 1)) if item_flag_stats.get("total_count", 0) > 0 else 0.0,
+            "mismatch_rate": item_flag_stats.get("mismatch_rate", 0.0) / 100,  # 后端返回百分比，前端转为小数 
+            "anomaly_rate": (item_flag_stats.get("absent_count", 0) / item_flag_stats.get("total_count", 1)) if item_flag_stats.get("total_count", 0) > 0 else 0.0,
+        }
+
         col1, col2, col3, col4, col5 = st.columns(5)
         
         with col1:
@@ -387,9 +552,56 @@ class ComparisonUIComponents:
                 <div class="metric-delta" style="background: rgba(111, 66, 193, 0.1); color: #6f42c1;">{item_stats['anomaly_rate']:.1%}</div>
             </div>
             """)
-        
+
         # 逐题结果表格
-        st.write(f"共 {page_data['item_total']} 条，当前第 {item_page_num}/{page_data['item_total_pages']} 页")
+        item_pagination = item_response.get("pagination", {})
+        item_items = item_response.get("items", [])
+        
+        # 智能分页显示与缓存（解决Streamlit重新运行问题）
+        item_records = item_pagination.get('total_records', 0)
+        item_pages = item_pagination.get('total_pages', 1)
+        item_has_next = item_pagination.get('has_next', False)
+        
+        # 缓存逐题分页信息到session state
+        cache_key_item = f"item_pages_cache_{selected_exam_id}"
+        if item_records != -1:
+            # 第一页获得了准确数据，缓存起来
+            st.session_state[cache_key_item] = {
+                'total_records': item_records,
+                'total_pages': item_pages
+            }
+            st.write(f"共 {item_records} 条，第 {item_page_num}/{item_pages} 页")
+        else:
+            # 快速分页模式，尝试使用缓存
+            cached_info = st.session_state.get(cache_key_item, {})
+            cached_item_pages = cached_info.get('total_pages', None)
+            cached_item_records = cached_info.get('total_records', None)
+            
+            if cached_item_pages and cached_item_records:
+                # 有缓存信息，显示准确页数
+                st.write(f"共 {cached_item_records} 条，第 {item_page_num}/{cached_item_pages} 页")
+            else:
+                # 无缓存，使用智能显示
+                if item_has_next:
+                    st.write(f"第 {item_page_num}/多页，显示 {len(item_items)} 条数据")
+                else:
+                    if item_page_num == 1:
+                        st.write(f"第 {item_page_num}/1页，显示 {len(item_items)} 条数据")
+                    else:
+                        st.write(f"第 {item_page_num}/{item_page_num}页，显示 {len(item_items)} 条数据")
+        
+        # 转换API数据为DataFrame格式
+        df_item_page = pd.DataFrame([
+            {
+                "secret_code": item["secret_code"],
+                "question_id": item["question_id"],
+                "manual_score": item["manual_score"],
+                "ai_score": item["ai_score"],
+                "比对": '✔' if item["compare_flag"]==1 else ('⚠' if item["compare_flag"]==2 else ('🚨' if item["compare_flag"]==3 else '✘'))
+            }
+            for item in item_items
+        ])
+        
         def color_flag_map_item(v):
             if v == '✔':
                 return 'background-color: #d4edda; color: #218838'
@@ -400,7 +612,11 @@ class ComparisonUIComponents:
             elif v == '🚨':
                 return 'background-color: #e6d7f3; color: #6f42c1'
             return ''
-        styled_item = page_data['df_item_page'][['secret_code', 'question_id', 'manual_score', 'ai_score', '比对']].style.map(
-            color_flag_map_item, subset=['比对']
-        )
-        st.dataframe(styled_item, use_container_width=True, hide_index=True)
+        
+        if not df_item_page.empty:
+            styled_item = df_item_page[['secret_code', 'question_id', 'manual_score', 'ai_score', '比对']].style.map(
+                color_flag_map_item, subset=['比对']
+            )
+            st.dataframe(styled_item, use_container_width=True, hide_index=True)
+        else:
+            st.info("没有符合条件的逐题对比数据")

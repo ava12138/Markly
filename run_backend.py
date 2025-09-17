@@ -1,6 +1,14 @@
 import sys
 import signal
+import logging
 from pathlib import Path
+
+# 配置后端统一日志格式
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
 
 # 将项目根目录加入 sys.path，确保 "utils" 等顶层包在任何启动路径都可导入
 ROOT_DIR = Path(__file__).resolve().parent.parent

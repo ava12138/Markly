@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import streamlit as st
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from datetime import datetime
 from services import api_client
 from services.token_service import token_storage
@@ -192,16 +192,23 @@ class AuthManager:
         Returns:
             认证有效返回True，无效返回False
         """
-        if not AuthManager.is_authenticated():
-            return False
+        # 仅当同时存在 token 与用户信息时，直接认为已认证
+        if st.session_state.get("auth_token") and st.session_state.get("current_user"):
+            return True
+        # 若缺少 token，尝试从本地恢复；仍无则未认证
+        if not st.session_state.get("auth_token"):
+            if not AuthManager._try_restore_session():
+                return False
         
         try:
             # 调用后端检查认证状态
             user_data = api_client.check_auth()
-            
-            # 更新用户信息
-            st.session_state.current_user = user_data
-            return True
+            # 由于 APIClient.get 已自动提取 BaseResponse.data，
+            # 未认证时此处可能为 {}。仅当包含关键字段时才认为已认证。
+            if isinstance(user_data, dict) and user_data.get("id") is not None:
+                st.session_state.current_user = user_data
+                return True
+            return False
                 
         except Exception as e:
             logger.warning(f"检查认证状态失败: {e}")
@@ -270,8 +277,21 @@ class AuthManager:
         
         return full_name if full_name else username
 
+    @staticmethod
+    def list_users(active_only: bool = True) -> List[Dict[str, Any]]:
+        """获取用户列表"""
+        return api_client.list_users(active_only)
 
-
+    @staticmethod
+    def update_user(user_id: int, **updates: Dict[str, Any]) -> bool:
+        """更新用户信息"""
+        return api_client.update_user(user_id, **updates)
+    
+    @staticmethod
+    def delete_user(user_id: int) -> bool:
+        """删除用户"""
+        return api_client.delete_user(user_id)
+    
 
 # 为了保持向后兼容，保留auth_manager别名
 auth_manager = AuthManager 

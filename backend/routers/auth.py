@@ -20,7 +20,11 @@ from backend.schemas import (
     RegisterRequest,
     UserInfo,
     MessageResponse,
+    BaseResponse,
+    ErrorResponse,
+    create_data_response
 )
+from backend.error_codes import ErrorCodes, ErrorMessages
 from backend.deps import get_current_user, require_authenticated_user
 
 logger = logging.getLogger(__name__)
@@ -31,7 +35,7 @@ router = APIRouter(
 )
 
 
-@router.post("/login", response_model=LoginResponse, summary="用户登录")
+@router.post("/login", response_model=BaseResponse, summary="用户登录")
 async def login(request: LoginRequest):
     """
     用户登录
@@ -52,13 +56,14 @@ async def login(request: LoginRequest):
     user = authenticate_user(request.username, request.password)
     if not user:
         logger.warning(f"登录失败: {request.username}")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="用户名或密码错误",
+        return BaseResponse(
+            data={},
+            errCode=ErrorCodes.AUTH_LOGIN_FAILED,
+            errMsg=ErrorMessages.get_message(ErrorCodes.AUTH_LOGIN_FAILED)
         )
     
-    # 创建会话（延长过期时间到7天）
-    session = create_session(user.id, expires_hours=24) 
+    # 创建会话（有效期3天）
+    session = create_session(user.id, expires_hours=24*3)
     if not session:
         logger.error(f"创建会话失败: 用户ID {user.id}")
         raise HTTPException(
@@ -68,21 +73,28 @@ async def login(request: LoginRequest):
     
     logger.info(f"用户登录成功: {request.username}")
     
-    return LoginResponse(
-        access_token=session.session_token,
-        token_type="bearer",
-        user=UserInfo(
-            id=user.id,
-            username=user.username,
-            full_name=user.full_name,
-            role=user.role,
-            is_active=user.is_active,
-            created_at=user.created_at.isoformat() if user.created_at else None,
-        ),
+    # 构造成功响应数据
+    login_data = {
+        "access_token": session.session_token,
+        "token_type": "bearer", 
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "full_name": user.full_name,
+            "role": user.role,
+            "is_active": user.is_active,
+            "created_at": user.created_at.isoformat() if user.created_at else None,
+        }
+    }
+    
+    return BaseResponse(
+        data=login_data,
+        errCode=None,
+        errMsg=None
     )
 
 
-@router.post("/register", response_model=UserInfo, summary="用户注册")
+@router.post("/register", response_model=BaseResponse, summary="用户注册")
 async def register(request: RegisterRequest):
     """
     用户注册
@@ -103,23 +115,32 @@ async def register(request: RegisterRequest):
     user = create_user(user_data)
     if not user:
         logger.warning(f"用户注册失败: {request.username}")
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="用户名已存在或注册失败",
+        return BaseResponse(
+            data={},
+            errCode=ErrorCodes.AUTH_REGISTER_FAILED,
+            errMsg=ErrorMessages.get_message(ErrorCodes.AUTH_REGISTER_FAILED)
         )
     
     logger.info(f"用户注册成功: {request.username}")
     
-    return UserInfo(
-        id=user.id,
-        username=user.username,
-        full_name=user.full_name,
-        role=user.role,
-        is_active=user.is_active,
+    # 构造成功响应数据
+    user_data = {
+        "id": user.id,
+        "username": user.username,
+        "full_name": user.full_name,
+        "role": user.role,
+        "is_active": user.is_active,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+    }
+    
+    return BaseResponse(
+        data=user_data,
+        errCode=None,
+        errMsg=None
     )
 
 
-@router.post("/logout", response_model=MessageResponse, summary="用户登出")
+@router.post("/logout", response_model=BaseResponse, summary="用户登出")
 async def logout(
     current_user: User = Depends(require_authenticated_user),
     authorization: str = Header(None),
@@ -147,10 +168,11 @@ async def logout(
     else:
         logger.warning(f"未提供有效的Authorization header: {current_user.username}")
     
-    return MessageResponse(message="登出成功")
+    message_response = MessageResponse(message="登出成功")
+    return create_data_response(message_response)
 
 
-@router.get("/me", response_model=UserInfo, summary="获取当前用户信息")
+@router.get("/me", response_model=BaseResponse, summary="获取当前用户信息")
 async def get_current_user_info(current_user: User = Depends(require_authenticated_user)):
     """
     获取当前用户信息
@@ -159,38 +181,55 @@ async def get_current_user_info(current_user: User = Depends(require_authenticat
     """
     logger.debug(f"获取用户信息: {current_user.username}")
     
-    return UserInfo(
-        id=current_user.id,
-        username=current_user.username,
-        full_name=current_user.full_name,
-        role=current_user.role,
-        is_active=current_user.is_active,
+    # 构造成功响应数据
+    user_data = {
+        "id": current_user.id,
+        "username": current_user.username,
+        "full_name": current_user.full_name,
+        "role": current_user.role,
+        "is_active": current_user.is_active,
+        "created_at": current_user.created_at.isoformat() if current_user.created_at else None,
+    }
+    
+    return BaseResponse(
+        data=user_data,
+        errCode=None,
+        errMsg=None
     )
 
 
-@router.get("/check", response_model=UserInfo, summary="检查认证状态")
+@router.get("/check", response_model=BaseResponse, summary="检查认证状态")
 async def check_authentication(current_user: User = Depends(get_current_user)):
     """
     检查用户认证状态
     
-    如果用户已认证返回用户信息，否则返回401错误
+    如果用户已认证返回用户信息，否则返回200+errCode
     """
     if not current_user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="用户未认证",
+        return BaseResponse(
+            data={},
+            errCode=ErrorCodes.AUTH_TOKEN_INVALID,
+            errMsg=ErrorMessages.get_message(ErrorCodes.AUTH_TOKEN_INVALID)
         )
     
-    return UserInfo(
-        id=current_user.id,
-        username=current_user.username,
-        full_name=current_user.full_name,
-        role=current_user.role,
-        is_active=current_user.is_active,
+    # 构造成功响应数据
+    user_data = {
+        "id": current_user.id,
+        "username": current_user.username,
+        "full_name": current_user.full_name,
+        "role": current_user.role,
+        "is_active": current_user.is_active,
+        "created_at": current_user.created_at.isoformat() if current_user.created_at else None,
+    }
+    
+    return BaseResponse(
+        data=user_data,
+        errCode=None,
+        errMsg=None
     )
 
 
-@router.post("/cleanup", response_model=MessageResponse, summary="清理过期会话")
+@router.post("/cleanup", response_model=BaseResponse, summary="清理过期会话")
 async def cleanup_sessions():
     """
     清理过期会话
@@ -203,4 +242,5 @@ async def cleanup_sessions():
     
     logger.info(f"清理完成，删除了 {deleted_count} 个过期会话")
     
-    return MessageResponse(message=f"清理完成，删除了 {deleted_count} 个过期会话") 
+    cleanup_message = MessageResponse(message=f"清理完成，删除了 {deleted_count} 个过期会话")
+    return create_data_response(cleanup_message) 

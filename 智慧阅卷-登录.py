@@ -283,6 +283,33 @@ section[data-testid="stSidebar"] {
 }
 </style>
 """)
+st.html("""
+<style>
+@media (max-height: 1000px) {
+    .main-title { font-size: 3.25rem; margin-top: 1rem; margin-bottom: 0.75rem; }
+    .main-subtitle { font-size: 1.3rem; margin-bottom: 1rem; }
+    .feature-card { padding: 1.5rem; margin: 1rem 0; }
+    .feature-card h3 { font-size: 1.3rem; }
+    .feature-card p { font-size: 0.95rem; }
+    .login-container { padding: 2rem; }
+    .stButton > button { padding: 12px 20px; font-size: 16px; margin-top: 0.5rem; }
+    .stTextInput > div > div > input { padding: 12px 16px; font-size: 14px; }
+    .features-section { padding: 1rem; }
+    div[style*="height: 3rem"] { height: 1rem !important; }
+    div[style*="height: 2rem"] { height: 0.5rem !important; }
+}
+@media (max-height: 800px) {
+    .main-title { font-size: 2.5rem; margin-top: 0.5rem; margin-bottom: 0.5rem; }
+    .main-subtitle { font-size: 1.1rem; margin-bottom: 0.5rem; }
+    .feature-card { padding: 1rem; }
+    .feature-card h3 { font-size: 1.1rem; }
+    .login-container { padding: 1.25rem; }
+    .stButton > button { padding: 10px 16px; font-size: 15px; }
+    [data-testid="stHeader"] { height: 0; min-height: 0; background: transparent; border: none; box-shadow: none; }
+    [data-testid="stToolbar"] { display: none; }
+}
+</style>
+""")
 
 # 检查用户是否已登录
 if auth_manager.is_authenticated():
@@ -303,7 +330,7 @@ if auth_manager.is_authenticated():
         st.html("""
         <div class="feature-card">
             <h3>📊 数据面板</h3>
-            <p>查看系统概览、统计数据和管理批量操作</p>
+            <p>查看系统概览、管理批量操作</p>
         </div>
         """)
         if st.button("进入数据面板", key="nav_dashboard", use_container_width=True):

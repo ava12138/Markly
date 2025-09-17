@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 import sys
 from dotenv import load_dotenv
+from io import BytesIO
 from ui.base_components import BaseUIComponents
 from utils.file_utils import save_exam_paper
 from ui.auth_components import AuthUIComponents as AuthUI
@@ -119,8 +120,11 @@ def display_paper_input_page():
     if req_paper_ocr and st.session_state.paper_image:
         with st.spinner("正在识别试卷..."):
             try:
+                buffer = BytesIO()
+                st.session_state.paper_image.save(buffer, format="JPEG")
+                img_bytes = buffer.getvalue()
                 st.session_state.ocr_text_paper = RecognitionService.ocr_single_image(
-                    st.session_state.paper_image.getvalue(),
+                    img_bytes,
                     mode=ocr_mode, question_type="subjective",
                 )
             except Exception as e:
@@ -129,8 +133,11 @@ def display_paper_input_page():
     if req_answer_ocr and st.session_state.answer_image:
         with st.spinner("正在识别答案..."):
             try:
+                buffer = BytesIO()
+                st.session_state.answer_image.save(buffer, format="JPEG")
+                img_bytes = buffer.getvalue()
                 st.session_state.ocr_text_answer = RecognitionService.ocr_single_image(
-                    st.session_state.answer_image.getvalue(),
+                    img_bytes,
                     mode=ocr_mode, question_type="subjective",
                 )
             except Exception as e:

@@ -34,15 +34,6 @@ class RecognitionService:
             raise
     
     @staticmethod
-    def get_unrecognized_images(exam_id: str) -> List[Dict[str, Any]]:
-        """获取未识别的图片列表"""
-        try:
-            return api_client.list_unrecognized_images(exam_id)
-        except Exception as e:
-            logger.error(f"获取未识别图片失败: {e}")
-            raise
-    
-    @staticmethod
     def ocr_single_image(image_bytes: bytes, mode: str, question_type: Optional[str] = None) -> str:
         """单张图片OCR识别"""
         try:
@@ -109,4 +100,23 @@ class RecognitionService:
             text = RecognitionService.perform_ocr_for_student_question(exam_paper, student, question, ocr_mode, user_id)
             results[question.id] = text
         return results
+    
+    @staticmethod
+    def recognize_student_question_by_ids(exam_id: str, student_id: int, question_id: int) -> Dict[str, Any]:
+        """
+        通过ID对指定学生的指定题目进行OCR识别（调用后端新接口）。
+        
+        Args:
+            exam_id (str): 考试ID
+            student_id (int): 学生ID
+            question_id (int): 题目ID
+            
+        Returns:
+            Dict[str, Any]: 包含'text'和'image_url'的字典
+        """
+        try:
+            return api_client.ocr_by_ids(exam_id, student_id, question_id)
+        except Exception as e:
+            logger.error(f"通过ID进行OCR识别失败: {e}", exc_info=True)
+            raise
     

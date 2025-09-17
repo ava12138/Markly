@@ -38,13 +38,15 @@ from .image_repo import (
     scan_and_insert_images,
     get_unrecognized_images,
     get_student_original_image,
+    batch_get_student_question_image,
 )
 from .result_repo import (
     upsert_ocr_result,
     upsert_grade_result,
     get_average_score_for_question,
     get_result,
-    get_result_for_student,
+    get_results_by_student,
+    get_results_by_question,
     get_student_completion_status,
     get_ungraded_results,
     get_manual_score_for_student_question,
@@ -108,6 +110,8 @@ from .stats_repo import (
     get_students_by_score_range,
     get_total_score_pairs,
     get_item_score_pairs,
+    get_quality_comparison_global_stats,
+    get_quality_comparison_data_fast,
 )
 
 # --- 统一导出所有公共 API ---
@@ -145,12 +149,14 @@ __all__ = [
     "scan_and_insert_images",
     "get_unrecognized_images",
     "get_student_original_image",
+    "batch_get_student_question_image",
     # --- 结果管理 (result_repo) ---
     "upsert_ocr_result",
     "upsert_grade_result",
     "get_average_score_for_question",
     "get_result",
-    "get_result_for_student",
+    "get_results_by_student",
+    "get_results_by_question",
     "get_student_completion_status",
     "get_ungraded_results",
     "get_manual_score_for_student_question",
@@ -188,6 +194,8 @@ __all__ = [
     "get_students_by_score_range",
     "get_total_score_pairs",
     "get_item_score_pairs",
+    "get_quality_comparison_global_stats",
+    "get_quality_comparison_data_fast",
 
     # --- 其他/通用 (misc_repo) ---
     "initialize_database",

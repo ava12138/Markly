@@ -14,7 +14,7 @@ from utils.image_utils import image_to_base64_uri
 # 加载环境变量以获取API配置
 load_dotenv()
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 class CloudAPIRecognizer(BaseOCRRecognizer):

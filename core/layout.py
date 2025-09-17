@@ -17,7 +17,7 @@ except ImportError as e:
     raise ImportError("surya-ocr 库不可用，无法进行布局检测。") from e
 
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 @lru_cache(maxsize=1)

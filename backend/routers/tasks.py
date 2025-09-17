@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 from fastapi import APIRouter, HTTPException, Depends, Query
-from typing import Optional, Dict, Any, List
+from typing import Optional
 
 from backend.deps import require_authenticated_user
 from backend.schemas import (
@@ -18,8 +18,13 @@ from backend.schemas import (
     TaskPauseResponse,
     TaskResumeResponse,
     TaskCleanupResponse,
-    TaskStatsResponse
+    TaskStatsResponse,
+    BaseResponse,
+    ErrorResponse,
+    create_data_response,
+    create_error_response_pydantic
 )
+from backend.error_codes import ErrorCodes, ErrorMessages
 from schemas import User
 from core.task_manager import task_manager   
 
@@ -32,8 +37,8 @@ router = APIRouter(
 
 # ===== API 端点 =====
 
-@router.post("/", response_model=TaskResponse, summary="创建新任务")
-async def create_task(req: TaskStartRequest) -> TaskResponse:
+@router.post("/", response_model=BaseResponse, summary="创建新任务")
+async def create_task(req: TaskStartRequest) -> BaseResponse:
     """
     创建新的后台任务
     
@@ -56,17 +61,19 @@ async def create_task(req: TaskStartRequest) -> TaskResponse:
         # 获取任务状态
         task_info = task_manager.get_progress(task_id)
         if not task_info:
+            logger.error(f"任务创建后无法获取状态: task_id={task_id}")
             raise HTTPException(status_code=500, detail="任务创建失败")
         
-        return TaskResponse(**task_info)
+        task_response = TaskResponse(**task_info)
+        return create_data_response(task_response)
         
     except Exception as e:
         logger.error(f"创建任务失败: {e}")
         raise HTTPException(status_code=500, detail=f"创建任务失败: {str(e)}")
 
 
-@router.get("/{task_id}", response_model=TaskResponse, summary="获取任务状态")
-async def get_task_status(task_id: str) -> TaskResponse:
+@router.get("/{task_id}", response_model=BaseResponse, summary="获取任务状态")
+async def get_task_status(task_id: str) -> BaseResponse:
     """
     获取指定任务的当前状态
     
@@ -79,9 +86,11 @@ async def get_task_status(task_id: str) -> TaskResponse:
     try:
         task_info = task_manager.get_progress(task_id)
         if not task_info:
-            raise HTTPException(status_code=404, detail="任务不存在")
+            logger.error(f"任务不存在: task_id={task_id}")
+            return create_error_response_pydantic(ErrorCodes.TASK_NOT_FOUND)
         
-        return TaskResponse(**task_info)
+        task_response = TaskResponse(**task_info)
+        return create_data_response(task_response)
         
     except HTTPException:
         raise
@@ -90,8 +99,8 @@ async def get_task_status(task_id: str) -> TaskResponse:
         raise HTTPException(status_code=500, detail=f"获取任务状态失败: {str(e)}")
 
 
-@router.get("/{task_id}/progress", response_model=TaskResponse, summary="获取任务进度")
-async def get_task_progress(task_id: str) -> TaskResponse:
+@router.get("/{task_id}/progress", response_model=BaseResponse, summary="获取任务进度")
+async def get_task_progress(task_id: str) -> BaseResponse:
     """
     获取指定任务的详细进度信息
     
@@ -104,9 +113,11 @@ async def get_task_progress(task_id: str) -> TaskResponse:
     try:
         task_info = task_manager.get_progress(task_id)
         if not task_info:
-            raise HTTPException(status_code=404, detail="任务不存在")
+            logger.error(f"任务不存在: task_id={task_id}")
+            return create_error_response_pydantic(ErrorCodes.TASK_NOT_FOUND)
         
-        return TaskResponse(**task_info)
+        task_response = TaskResponse(**task_info)
+        return create_data_response(task_response)
         
     except HTTPException:
         raise
@@ -115,8 +126,8 @@ async def get_task_progress(task_id: str) -> TaskResponse:
         raise HTTPException(status_code=500, detail=f"获取任务进度失败: {str(e)}")
 
 
-@router.delete("/{task_id}", response_model=TaskCancelResponse, summary="取消任务")
-async def cancel_task(task_id: str, force: bool = False) -> TaskCancelResponse:
+@router.delete("/{task_id}", response_model=BaseResponse, summary="取消任务")
+async def cancel_task(task_id: str, force: bool = False) -> BaseResponse:
     """
     取消指定任务
     
@@ -131,28 +142,32 @@ async def cancel_task(task_id: str, force: bool = False) -> TaskCancelResponse:
         # 检查任务是否存在
         task_info = task_manager.get_progress(task_id)
         if not task_info:
-            raise HTTPException(status_code=404, detail="任务不存在")
+            logger.error(f"任务不存在: task_id={task_id}")
+            return create_error_response_pydantic(ErrorCodes.TASK_NOT_FOUND)
         
         # 根据任务状态选择取消方式
         if force and task_info.get("status") == "running":
             # 强制停止正在运行的任务
             success = task_manager.force_stop_task(task_id)
             if success:
-                return TaskCancelResponse(
-                    task_id=task_id,
-                    status="cancelled",
-                    message="任务已强制停止"
-                )
+                cancel_response = TaskCancelResponse(
+                task_id=task_id,
+                status="cancelled",
+                message="任务已强制停止"
+            )
+                return create_data_response(cancel_response)
             else:
-                raise HTTPException(status_code=400, detail="无法强制停止任务")
+                logger.error(f"无法强制停止任务: task_id={task_id}, status={task_info['status']}")
+                return create_error_response_pydantic(ErrorCodes.TASK_INVALID_OPERATION, "无法强制停止任务")
         else:
             # 普通取消
             task_manager.cancel_task(task_id)
-            return TaskCancelResponse(
+            cancel_response = TaskCancelResponse(
                 task_id=task_id,
                 status="cancelled",
                 message="任务已取消"
             )
+            return create_data_response(cancel_response)
         
     except HTTPException:
         raise
@@ -160,8 +175,8 @@ async def cancel_task(task_id: str, force: bool = False) -> TaskCancelResponse:
         logger.error(f"取消任务失败: {e}")
         raise HTTPException(status_code=500, detail=f"取消任务失败: {str(e)}")
 
-@router.delete("/{task_id}/delete", response_model=TaskDeleteResponse, summary="删除任务")
-async def delete_task(task_id: str) -> TaskDeleteResponse:
+@router.delete("/{task_id}/delete", response_model=BaseResponse, summary="删除任务")
+async def delete_task(task_id: str) -> BaseResponse:
     """
     删除指定任务（从任务管理器中完全移除）
     
@@ -175,16 +190,18 @@ async def delete_task(task_id: str) -> TaskDeleteResponse:
         # 检查任务是否存在
         task_info = task_manager.get_progress(task_id)
         if not task_info:
-            raise HTTPException(status_code=404, detail="任务不存在")
+            logger.error(f"任务不存在: task_id={task_id}")
+            return create_error_response_pydantic(ErrorCodes.TASK_NOT_FOUND)
         
         # 删除任务
         success = task_manager.delete_task(task_id)
         if success:
-            return TaskDeleteResponse(
-                task_id=task_id,
-                status="deleted",
-                message="任务已删除"
-            )
+            delete_response = TaskDeleteResponse(
+            task_id=task_id,
+            status="deleted",
+            message="任务已删除"
+        )
+            return create_data_response(delete_response)
         else:
             raise HTTPException(status_code=400, detail="无法删除任务")
         
@@ -194,8 +211,8 @@ async def delete_task(task_id: str) -> TaskDeleteResponse:
         logger.error(f"删除任务失败: {e}")
         raise HTTPException(status_code=500, detail=f"删除任务失败: {str(e)}")
 
-@router.post("/{task_id}/pause", response_model=TaskPauseResponse, summary="暂停任务")
-async def pause_task(task_id: str) -> TaskPauseResponse:
+@router.post("/{task_id}/pause", response_model=BaseResponse, summary="暂停任务")
+async def pause_task(task_id: str) -> BaseResponse:
     """
     暂停指定任务
     
@@ -209,16 +226,18 @@ async def pause_task(task_id: str) -> TaskPauseResponse:
         # 检查任务是否存在
         task_info = task_manager.get_progress(task_id)
         if not task_info:
-            raise HTTPException(status_code=404, detail="任务不存在")
+            logger.error(f"任务不存在: task_id={task_id}")
+            return create_error_response_pydantic(ErrorCodes.TASK_NOT_FOUND)
         
         # 暂停任务
         task_manager.pause_task(task_id)
         
-        return TaskPauseResponse(
+        pause_response = TaskPauseResponse(
             task_id=task_id,
             status="paused",
             message="任务已暂停"
         )
+        return create_data_response(pause_response)
         
     except HTTPException:
         raise
@@ -226,8 +245,8 @@ async def pause_task(task_id: str) -> TaskPauseResponse:
         logger.error(f"暂停任务失败: {e}")
         raise HTTPException(status_code=500, detail=f"暂停任务失败: {str(e)}")
 
-@router.post("/{task_id}/resume", response_model=TaskResumeResponse, summary="恢复任务")
-async def resume_task(task_id: str) -> TaskResumeResponse:
+@router.post("/{task_id}/resume", response_model=BaseResponse, summary="恢复任务")
+async def resume_task(task_id: str) -> BaseResponse:
     """
     恢复指定任务
     
@@ -241,16 +260,18 @@ async def resume_task(task_id: str) -> TaskResumeResponse:
         # 检查任务是否存在
         task_info = task_manager.get_progress(task_id)
         if not task_info:
-            raise HTTPException(status_code=404, detail="任务不存在")
+            logger.error(f"任务不存在: task_id={task_id}")
+            return create_error_response_pydantic(ErrorCodes.TASK_NOT_FOUND)
         
         # 恢复任务
         task_manager.resume_task(task_id)
         
-        return TaskResumeResponse(
+        resume_response = TaskResumeResponse(
             task_id=task_id,
             status="running",
             message="任务已恢复"
         )
+        return create_data_response(resume_response)
         
     except HTTPException:
         raise
@@ -259,13 +280,13 @@ async def resume_task(task_id: str) -> TaskResumeResponse:
         raise HTTPException(status_code=500, detail=f"恢复任务失败: {str(e)}")
 
 
-@router.get("/", response_model=TaskListResponse, summary="获取任务列表")
+@router.get("/", response_model=BaseResponse, summary="获取任务列表")
 async def list_tasks(
     status: Optional[str] = None,
     task_type: Optional[str] = None,
     limit: int = 50,
     offset: int = 0
-) -> TaskListResponse:
+) -> BaseResponse:
     """
     获取任务列表，支持筛选和分页
     
@@ -309,21 +330,22 @@ async def list_tasks(
         page = (offset // limit) + 1
         total_pages = (total + limit - 1) // limit
         
-        return TaskListResponse(
+        list_response = TaskListResponse(
             tasks=task_responses,
             total=total,
             page=page,
             page_size=limit,
             total_pages=total_pages
         )
+        return create_data_response(list_response)
         
     except Exception as e:
         logger.error(f"获取任务列表失败: {e}")
         raise HTTPException(status_code=500, detail=f"获取任务列表失败: {str(e)}")
 
 
-@router.delete("/", response_model=TaskCleanupResponse, summary="清理已完成任务")
-async def cleanup_completed_tasks() -> TaskCleanupResponse:
+@router.delete("/", response_model=BaseResponse, summary="清理已完成任务")
+async def cleanup_completed_tasks() -> BaseResponse:
     """
     清理所有已完成的任务
     
@@ -339,21 +361,23 @@ async def cleanup_completed_tasks() -> TaskCleanupResponse:
         completed_count = sum(1 for task in all_tasks.values() 
                             if task.get("status") in ["completed", "failed", "cancelled"])
         
-        return TaskCleanupResponse(
+        cleanup_response = TaskCleanupResponse(
             cleaned_count=completed_count,
             message=f"成功清理任务，当前已完成任务数: {completed_count}"
         )
+        return create_data_response(cleanup_response)
         
     except Exception as e:
         logger.error(f"清理已完成任务失败: {e}")
-        return TaskCleanupResponse(
+        cleanup_response = TaskCleanupResponse(
             cleaned_count=0,
             message=f"清理失败: {e}"
         )
+        return create_data_response(cleanup_response)
 
 
-@router.delete("/cleanup/invalid", response_model=TaskCleanupResponse, summary="清理无效任务")
-async def cleanup_invalid_tasks(max_pending_time: int = 300) -> TaskCleanupResponse:
+@router.delete("/cleanup/invalid", response_model=BaseResponse, summary="清理无效任务")
+async def cleanup_invalid_tasks(max_pending_time: int = 300) -> BaseResponse:
     """
     清理无效任务（如长时间处于pending状态的任务）
     
@@ -365,21 +389,23 @@ async def cleanup_invalid_tasks(max_pending_time: int = 300) -> TaskCleanupRespo
     """
     try:
         cleaned_count = task_manager.cleanup_invalid_tasks(max_pending_time)
-        return TaskCleanupResponse(
+        cleanup_response = TaskCleanupResponse(
             cleaned_count=cleaned_count,
             message=f"成功清理 {cleaned_count} 个无效任务"
         )
+        return create_data_response(cleanup_response)
         
     except Exception as e:
         logger.error(f"清理无效任务失败: {e}")
-        return TaskCleanupResponse(
+        cleanup_response = TaskCleanupResponse(
             cleaned_count=0,
             message=f"清理失败: {e}"
         )
+        return create_data_response(cleanup_response)
 
 
-@router.get("/stats/overview", response_model=TaskStatsResponse, summary="获取任务统计概览")
-async def get_task_stats() -> TaskStatsResponse:
+@router.get("/stats/overview", response_model=BaseResponse, summary="获取任务统计概览")
+async def get_task_stats() -> BaseResponse:
     """
     获取任务统计概览信息
     
@@ -404,7 +430,7 @@ async def get_task_stats() -> TaskStatsResponse:
             avg_time = 0
             success_rate = 0
         
-        return TaskStatsResponse(
+        stats_response = TaskStatsResponse(
             total_tasks=stats.get("total_tasks", 0),
             running_tasks=stats.get("running_tasks", 0),
             completed_tasks=stats.get("completed_tasks", 0),
@@ -414,6 +440,7 @@ async def get_task_stats() -> TaskStatsResponse:
             avg_completion_time=avg_time,
             success_rate=success_rate
         )
+        return create_data_response(stats_response)
         
     except Exception as e:
         logger.error(f"获取任务统计失败: {e}")

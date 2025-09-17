@@ -147,6 +147,14 @@ def postprocess_ocr(text: str, question_id: int = None, question_type: str = Non
         for wrong, right in latex_patterns.items():
             text = re.sub(wrong, right, text)
             
+        # 增加一个更智能的 O -> 0 替换，只在数字上下文中进行
+        # 场景1: 数字O数字 -> 数字0数字 (e.g., "1O1" -> "101")
+        text = re.sub(r'(\d)O(\d)', r'\1' + '0' + r'\2', text)
+        # 场景2: 数字O -> 数字0 (e.g., "1O" -> "10")
+        text = re.sub(r'(\d)O', r'\1' + '0', text)
+        # 场景3: O数字 -> 0数字 (e.g., "O1" -> "01")
+        text = re.sub(r'O(\d)', '0' + r'\1', text)
+
         # 去除多余空格
         text = re.sub(r'\s+', ' ', text).strip()
         return text

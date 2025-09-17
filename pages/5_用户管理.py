@@ -16,8 +16,7 @@ project_root = Path(__file__).parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from services.auth_service import auth_manager
-from services import AuthManager, SessionManager
+from services import AuthManager, SessionManager, ResultService
 from ui.auth_components import AuthUIComponents as AuthUI
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -36,11 +35,18 @@ BaseUIComponents.display_env_config_warning(missing_vars)
 
 def get_users() -> List[Dict[str, Any]]:
     """获取并缓存用户列表"""
-    if 'user_list' not in st.session_state:
+    # 清空缓存，保证获取最新数据（特别是在刚刚认证后）
+    if 'user_list_cache_cleared' not in st.session_state:
+        st.session_state.user_list = []
+        st.session_state.user_list_cache_cleared = True
+    
+    if not st.session_state.user_list:  # 如果缓存为空，尝试重新获取
         try:
-            # active_only=False 显示所有用户（含停用）
-            st.session_state.user_list = AuthManager.list_users(active_only=False)
+            # active_only=True 显示活跃用户
+            st.session_state.user_list = AuthManager.list_users(active_only=True)
+            logger.info(f"成功获取用户列表，共 {len(st.session_state.user_list)} 个用户")
         except Exception as e:
+            logger.error(f"获取用户列表失败: {e}", exc_info=True)
             st.error(f"获取用户列表失败: {e}")
             st.session_state.user_list = []
     return st.session_state.user_list
@@ -172,7 +178,7 @@ def render_history_tab(users: List[Dict[str, Any]]):
 
     user_id = user_options[selected_key]
     try:
-        history = AuthManager.get_user_grading_history(user_id)
+        history = ResultService.get_user_grading_history(user_id)
         if not history:
             st.info("该用户暂无操作历史。")
             return
@@ -201,8 +207,11 @@ def render_history_tab(users: List[Dict[str, Any]]):
 
 def display_user_management_page():
     """显示用户管理主页面"""
-    # 权限检查
-    auth_manager.require_role("admin")
+    # 首先确保认证状态已初始化和检查
+    AuthManager.require_authentication()
+    
+    # 然后检查管理员权限
+    AuthManager.require_role("admin")
     
     # 显示统一的页面用户信息
     AuthUI.show_unified_user_info_bar()

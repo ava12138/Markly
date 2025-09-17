@@ -56,44 +56,62 @@ class APIClient:
             kwargs.setdefault('timeout', self.timeout)
         
         response = requests.request(method, url, **kwargs)
+        
+        # 422错误时打印详细信息
+        if response.status_code == 422:
+            print(f"🚨 422错误详情:")
+            print(f"  URL: {url}")
+            print(f"  方法: {method}")
+            print(f"  请求体: {kwargs.get('json', 'None')}")
+            try:
+                error_detail = response.json()
+                print(f"  错误响应: {error_detail}")
+            except:
+                print(f"  错误响应: {response.text}")
+        
         response.raise_for_status()
         return response
     
     def get(self, endpoint: str, params: Dict[str, Any] = None, timeout: int = None) -> Dict[str, Any]:
         """GET请求"""
         response = self._request("GET", endpoint, params=params, timeout=timeout)
-        return response.json()
+        result = response.json()
+        # 统一处理响应格式，支持新的BaseResponse格式
+        return result.get("data", result) if isinstance(result, dict) and "data" in result else result
     
     def post(self, endpoint: str, json: Dict[str, Any] = None, timeout: int = None) -> Dict[str, Any]:
         """POST请求"""
         response = self._request("POST", endpoint, json=json, timeout=timeout)
-        return response.json()
+        result = response.json()
+        # 统一处理响应格式，支持新的BaseResponse格式
+        return result.get("data", result) if isinstance(result, dict) and "data" in result else result
     
     def put(self, endpoint: str, json: Dict[str, Any] = None, timeout: int = None) -> Dict[str, Any]:
         """PUT请求"""
         response = self._request("PUT", endpoint, json=json, timeout=timeout)
-        return response.json()
+        result = response.json()
+        # 统一处理响应格式，支持新的BaseResponse格式
+        return result.get("data", result) if isinstance(result, dict) and "data" in result else result
     
     def delete(self, endpoint: str, timeout: int = None) -> Dict[str, Any]:
         """DELETE请求"""
         response = self._request("DELETE", endpoint, timeout=timeout)
-        return response.json()
+        result = response.json()
+        # 统一处理响应格式，支持新的BaseResponse格式
+        return result.get("data", result) if isinstance(result, dict) and "data" in result else result
     
     # ==================== 认证相关API ====================
     
     def login(self, username: str, password: str) -> Dict[str, Any]:
         """用户登录"""
-        response = self._request(
-            "POST", 
+        return self.post(
             "/auth/login",
             json={"username": username, "password": password}
         )
-        return response.json()
     
     def logout(self) -> Dict[str, Any]:
         """用户登出"""
-        response = self._request("POST", "/auth/logout")
-        return response.json()
+        return self.post("/auth/logout")
     
     def register(self, username: str, password: str, full_name: str = None) -> Dict[str, Any]:
         """用户注册"""
@@ -101,54 +119,53 @@ class APIClient:
         if full_name:
             data["full_name"] = full_name
             
-        response = self._request("POST", "/auth/register", json=data)
-        return response.json()
+        return self.post("/auth/register", json=data)
     
     def check_auth(self) -> Dict[str, Any]:
         """检查认证状态"""
-        response = self._request("GET", "/auth/check")
-        return response.json()
+        return self.get("/auth/check")
     
     def get_current_user(self) -> Dict[str, Any]:
         """获取当前用户信息"""
-        response = self._request("GET", "/auth/me")
-        return response.json()
+        return self.get("/auth/me")
 
     # ==================== 配置相关API ====================
     
     def get_available_modes(self) -> Dict[str, List[str]]:
         """获取可用的OCR和Grader模式"""
-        response = self._request("GET", "/config/modes")
-        return response.json()
+        return self.get("/config/modes")
 
     # ==================== 用户管理API ====================
     
     def list_users(self, active_only: bool = True) -> List[Dict[str, Any]]:
         """获取用户列表"""
         params = {"active_only": active_only}
-        response = self._request("GET", "/users", params=params)
-        return response.json().get("users", [])
+        result = self.get("/users", params=params)
+        return result.get("users", [])
     
     def get_user(self, user_id: int) -> Dict[str, Any]:
         """获取用户详情"""
-        response = self._request("GET", f"/users/{user_id}")
-        return response.json()
+        return self.get(f"/users/{user_id}")
     
     def update_user(self, user_id: int, **updates) -> Dict[str, Any]:
         """更新用户信息"""
-        response = self._request("PUT", f"/users/{user_id}", json=updates)
-        return response.json()
+        return self.put(f"/users/{user_id}", json=updates)
     
     def delete_user(self, user_id: int) -> Dict[str, Any]:
         """删除用户"""
-        response = self._request("DELETE", f"/users/{user_id}")
-        return response.json()
+        return self.delete(f"/users/{user_id}")
     
     def get_user_grading_history(self, user_id: int, limit: int = 50) -> List[Dict[str, Any]]:
         """获取用户阅卷历史"""
         params = {"limit": limit}
-        response = self._request("GET", f"/users/{user_id}/grading-history", params=params)
-        return response.json()
+        result = self.get(f"/users/{user_id}/grading-history", params=params)
+        # 处理后端返回的列表格式：{"history": [...]}
+        if isinstance(result, dict) and "history" in result:
+            return result["history"]
+        elif isinstance(result, list):
+            return result
+        else:
+            return []
     
     # ==================== 核心业务API ====================
     
@@ -166,8 +183,19 @@ class APIClient:
             "mode": mode,
             "question_type": question_type,
         }
-        response = self._request("POST", "/ocr/", json=payload, timeout=timeout or self.timeout)
-        return response.json()["text"]
+        result = self.post("/ocr/", json=payload, timeout=timeout or self.timeout)
+        return result["text"]
+    
+    def ocr_by_ids(
+        self,
+        exam_id: str,
+        student_id: int,
+        question_id: int,
+        timeout: int = None
+    ) -> Dict[str, Any]:
+        """通过ID调用OCR识别，返回识别文本和图片URL"""
+        endpoint = f"/ocr/{exam_id}/{student_id}/{question_id}"
+        return self.get(endpoint, timeout=timeout)
     
     def grade(
         self,
@@ -182,24 +210,27 @@ class APIClient:
             "answers": answers,
             "mode": mode,
         }        
-        response = self._request("POST", "/grade/", json=payload)
-        return response.json()["results"]
+        result = self.post("/grade/", json=payload)
+        return result["results"]
     
-    def get_student_single_result(self, exam_id: str, student_id: int, question_id: int) -> Dict[str, Any]:
+    def get_single_result_by_ids(self, exam_id: str, student_id: int, question_id: int) -> Dict[str, Any]:
         """获取学生单个题目结果"""
-        response = self._request("GET", f"/results/{exam_id}/{student_id}/{question_id}")
-        return response.json()
+        return self.get(f"/results/{exam_id}/students/{student_id}/{question_id}")
     
-    def get_student_results(self, exam_id: str, student_id: int) -> list:
+    def get_results_by_students(self, exam_id: str, student_id: int) -> list:
         """获取学生所有题目的结果"""
-        response = self._request("GET", f"/results/{exam_id}/{student_id}")
-        return response.json().get("results", [])
+        result = self.get(f"/results/{exam_id}/students/{student_id}")
+        return result.get("results", [])
+
+    def get_results_by_questions(self, exam_id: str, question_id: int, page: int = 1, page_size: int = 50) -> Dict[str, Any]:
+        """分页获取单个题目的所有学生作答"""
+        params = {"page": page, "page_size": page_size}
+        return self.get(f"/results/{exam_id}/questions/{question_id}", params=params)
 
     def get_student_manual_score(self, exam_id: str, secret_code: str, question_id: int) -> Optional[float]:
         """获取学生题目人工分数"""
-        response = self._request("GET", f"/results/manual-score/{exam_id}/{secret_code}/{question_id}")
-        data = response.json()
-        return data.get("manual_score")
+        result = self.get(f"/results/manual-score/{exam_id}/{secret_code}/{question_id}")
+        return result.get("manual_score")
     
     def upsert_ocr_result(
         self,
@@ -219,8 +250,7 @@ class APIClient:
         if user_id is not None:
             payload["user_id"] = user_id
             
-        response = self._request("PUT", "/ocr/", json=payload)
-        return response.json()
+        return self.put("/ocr/", json=payload)
 
     def upsert_grade_result(
         self,
@@ -241,18 +271,16 @@ class APIClient:
         if user_id is not None:
             payload["user_id"] = user_id
             
-        response = self._request("PUT", "/grade/", json=payload)
-        return response.json()["results"]
+        result = self.put("/grade/", json=payload)
+        return result["results"]
 
     def update_student_total_score(self, exam_id: str, student_id: int) -> Dict[str, Any]:
         """更新学生总分"""
-        response = self._request("POST", f"/students/update-score/{exam_id}/{student_id}")
-        return response.json()
+        return self.post(f"/students/update-score/{exam_id}/{student_id}")
     
     def get_exam_paper(self, exam_id: str):
         """获取试卷对象（包含题目信息）- 通过HTTP API"""
-        response = self._request("GET", f"/exams/{exam_id}")
-        return response.json()  # 返回字典格式的试卷数据
+        return self.get(f"/exams/{exam_id}")  # 返回字典格式的试卷数据
 
     def record_ocr(
         self, 
@@ -267,12 +295,15 @@ class APIClient:
         if user_id is not None:
             payload["user_id"] = user_id
         
+        # 注意：这个端点使用PATCH方法，但我们的api_client没有patch方法，所以暂时用_request
         response = self._request(
             "PATCH", 
             f"/results/ocr/{exam_id}/{student_id}/{question_id}",
             json=payload
         )
-        return response.json()
+        result = response.json()
+        # 统一处理响应格式，支持新的BaseResponse格式
+        return result.get("data", result) if isinstance(result, dict) and "data" in result else result
     
     def clear_mismatched_data(
         self,
@@ -290,12 +321,10 @@ class APIClient:
         if clear_recognition:
             params["clear_recognition"] = clear_recognition
             
-        response = self._request(
-            "POST",
+        return self.post(
             f"/stats/quality-comparison/{exam_id}/clear-mismatched",
             params=params
         )
-        return response.json()
     
     def record_grade(
         self, 
@@ -313,59 +342,54 @@ class APIClient:
         if user_id is not None:
             payload["user_id"] = user_id
         
+        # 注意：这个端点使用PATCH方法，但我们的api_client没有patch方法，所以暂时用_request
         response = self._request(
             "PATCH", 
             f"/results/grade/{exam_id}/{student_id}/{question_id}",
             json=payload
         )
-        return response.json()
+        result = response.json()
+        # 统一处理响应格式，支持新的BaseResponse格式
+        return result.get("data", result) if isinstance(result, dict) and "data" in result else result
     
     def list_exams(self) -> List[Dict[str, Any]]:
         """获取试卷列表"""
-        response = self._request("GET", "/exams/")
-        return response.json().get("exams", [])
+        result = self.get("/exams/")
+        return result.get("exams", [])
     
     def get_exam_detail(self, exam_id: str) -> Dict[str, Any]:
         """获取试卷详情"""
-        response = self._request("GET", f"/exams/{exam_id}")
-        return response.json()
+        return self.get(f"/exams/{exam_id}")
     
     def get_exam_info(self, exam_id: str) -> Dict[str, Any]:
         """获取考试基本信息（名称等）"""
         try:
-            response = self._request("GET", f"/exams/{exam_id}")
-            return response.json()
+            return self.get(f"/exams/{exam_id}")
         except Exception:
             return {"name": exam_id}
     
     def get_student_info(self, student_id: int) -> Dict[str, Any]:
         """获取学生基本信息（密号等）"""
         try:
-            response = self._request("GET", f"/students/info/{student_id}")
-            return response.json()
+            return self.get(f"/students/info/{student_id}")
         except Exception:
             return {"secret_code": str(student_id)}
     
     def list_students(self, exam_id: str, *, limit: int | None = None) -> List[Dict[str, Any]]:
         """获取学生列表"""
         params = {"limit": limit} if limit is not None else None
-        response = self._request("GET", f"/students/{exam_id}", params=params)
-        return response.json().get("students", [])
+        result = self.get(f"/students/{exam_id}", params=params)
+        return result.get("students", [])
 
     def get_display_student(self, exam_id: str) -> Optional[Dict[str, Any]]:
         """获取用于UI展示的第一个学生"""
         try:
-            response = self._request("GET", f"/students/display/{exam_id}")
-            return response.json()
+            return self.get(f"/students/display/{exam_id}")
         except requests.exceptions.HTTPError as e:
             if e.response.status_code == 404:
                 return None
             raise
     
-    def list_images(self, exam_id: str) -> List[Dict[str, Any]]:
-        """获取图片列表"""
-        response = self._request("GET", f"/images/{exam_id}")
-        return response.json().get("images", [])
 
     def assign_image(self, exam_id: str, student_id: int, question_id: int, is_original: bool = False) -> Optional[str]:
         """为指定题目分配图片路径"""
@@ -375,13 +399,9 @@ class APIClient:
             "question_id": question_id,
             "is_original": is_original,
         }
-        response = self._request("POST", "/images/assign-image", json=payload)
-        return response.json().get("path")
+        result = self.post("/images/assign-image", json=payload)
+        return result.get("path")
 
-    def list_unrecognized_images(self, exam_id: str) -> List[Dict[str, Any]]:
-        """获取未识别图片列表"""
-        response = self._request("GET", f"/images/unrecognized/{exam_id}")
-        return response.json().get("images", [])
 
     def batch_ocr_recognition(
         self,
@@ -410,8 +430,7 @@ class APIClient:
             "mode": mode,
             "user_id": user_id,
         }
-        response = self._request("POST", "/ocr/batch", json=payload, timeout=timeout or self.long_timeout)
-        return response.json()
+        return self.post("/ocr/batch", json=payload, timeout=timeout or self.long_timeout)
     
     def batch_grade(
         self,
@@ -440,8 +459,7 @@ class APIClient:
             "mode": mode,
             "user_id": user_id,
         }
-        response = self._request("POST", "/grade/batch", json=payload, timeout=timeout or self.long_timeout)
-        return response.json()
+        return self.post("/grade/batch", json=payload, timeout=timeout or self.long_timeout)
 
     def create_exam(self, exam_paper: "ExamPaper", img_root_path: Optional[str] = None) -> Dict[str, Any]:
         """创建或更新试卷"""
@@ -449,31 +467,26 @@ class APIClient:
             "exam_paper": exam_paper.dict() if hasattr(exam_paper, "dict") else exam_paper,
             "img_root_path": img_root_path,
         }
-        response = self._request("POST", "/exams/", json=payload)
-        return response.json()
+        return self.post("/exams/", json=payload)
     
     # ==================== 统计信息API ====================
     
     def get_system_overview(self) -> Dict[str, Any]:
         """获取系统概览统计"""
-        response = self._request("GET", "/stats/overview")
-        return response.json()
+        return self.get("/stats/overview")
 
     
     def get_exam_stats(self, exam_id: str) -> Dict[str, Any]:
         """获取试卷统计信息"""
-        response = self._request("GET", f"/stats/exam/{exam_id}")
-        return response.json()
+        return self.get(f"/stats/exam/{exam_id}")
     
     def get_grading_status(self, exam_id: str) -> Dict[str, Any]:
         """获取试卷阅卷情况统计"""
-        response = self._request("GET", f"/stats/grading-status/{exam_id}")
-        return response.json()
+        return self.get(f"/stats/grading-status/{exam_id}")
     
     def get_student_completion_status(self, exam_id: str, student_id: int) -> Dict[str, Any]:
         """获取学生完成状态"""
-        response = self._request("GET", f"/students/completion-status/{exam_id}/{student_id}")
-        return response.json()
+        return self.get(f"/students/completion-status/{exam_id}/{student_id}")
     
     def get_students_by_score_range(self, exam_id: str, min_score: float, max_score: float, offset: int = 0, limit: int = 20) -> dict:
         """获取分数区间学生明细，支持分页"""
@@ -483,46 +496,142 @@ class APIClient:
             "offset": offset,
             "limit": limit
         }
-        response = self._request("GET", f"/stats/students-by-score-range/{exam_id}", params=params)
-        return response.json()
+        return self.get(f"/stats/students-by-score-range/{exam_id}", params=params)
     
-    def get_quality_comparison(self, exam_id: str) -> Dict[str, Any]:
-        """获取质量对比数据"""
-        response = self._request("GET", f"/stats/quality-comparison/{exam_id}")
-        return response.json()
+    def get_quality_comparison(
+        self, 
+        exam_id: str,
+        comparison_type: Optional[str] = None,
+        compare_flags: Optional[List[int]] = None,
+        question_ids: Optional[List[int]] = None,
+        secret_codes: Optional[List[str]] = None,
+        page: int = 1,
+        page_size: int = 20,
+        order_by: str = "secret_code",
+        order_desc: bool = False
+    ) -> Dict[str, Any]:
+        """
+        获取质量对比数据（支持筛选和分页）
+        
+        Args:
+            exam_id: 试卷ID
+            comparison_type: 对比类型 'total'(总分) | 'item'(逐题) | 'all'(全部)
+            compare_flags: 对比结果标志列表 [0,1,2,3]
+            question_ids: 题目ID列表
+            secret_codes: 学生密号列表
+            page: 页码（从1开始）
+            page_size: 每页条数
+            order_by: 排序字段
+            order_desc: 是否降序
+        """
+        # 构建请求体
+        query_data = {
+            "page": page,
+            "page_size": page_size,
+            "order_by": order_by,
+            "order_desc": order_desc
+        }
+        
+        # 构建筛选条件，总是包含filters字段
+        filters = {}
+        if comparison_type is not None:
+            filters["comparison_type"] = comparison_type
+        if compare_flags is not None:
+            filters["compare_flags"] = compare_flags
+        if question_ids is not None:
+            filters["question_ids"] = question_ids
+        if secret_codes is not None:
+            filters["secret_codes"] = secret_codes
+            
+        # 总是添加filters字段，即使为空
+        query_data["filters"] = filters if filters else None
+        
+        return self.post(f"/stats/quality-comparison/{exam_id}", json=query_data)
+    
+    def get_quality_comparison_global_stats(self, exam_id: str) -> Dict[str, Any]:
+        """
+        获取质量对比全局统计信息
+        专门用于获取全局统计，不包含分页数据
+        """
+        import logging
+        logger = logging.getLogger(__name__)
+        
+        url = f"/stats/quality-comparison-global-stats/{exam_id}"
+        logger.info(f"🔍 API客户端调试：发送GET请求到 {url}")
+        
+        result = self.get(url)
+        logger.info(f"🔍 API客户端调试：收到响应，类型={type(result)}, keys={list(result.keys()) if isinstance(result, dict) else 'Not dict'}")
+        
+        return result
+    
+    def get_quality_comparison_data_only(
+        self,
+        exam_id: str,
+        comparison_type: Optional[str] = None,
+        compare_flags: Optional[List[int]] = None,
+        question_ids: Optional[List[int]] = None,
+        secret_codes: Optional[List[str]] = None,
+        page: int = 1,
+        page_size: int = 20,
+        order_by: str = "secret_code",
+        order_desc: bool = False
+    ) -> Dict[str, Any]:
+        """获取质检对比数据（轻量级，跳过全局统计）"""
+        # 构建请求体（与get_quality_comparison相同）
+        query_data = {
+            "page": page,
+            "page_size": page_size,
+            "order_by": order_by,
+            "order_desc": order_desc
+        }
+        
+        # 构建筛选条件，总是包含filters字段
+        filters = {}
+        if comparison_type is not None:
+            filters["comparison_type"] = comparison_type
+        if compare_flags is not None:
+            filters["compare_flags"] = compare_flags
+        if question_ids is not None:
+            filters["question_ids"] = question_ids
+        if secret_codes is not None:
+            filters["secret_codes"] = secret_codes
+            
+        # 总是添加filters字段，即使为空
+        query_data["filters"] = filters if filters else None
+        query_data["skip_global_stats"] = True  # 标记跳过全局统计
+        
+        return self.post(f"/stats/quality-comparison/{exam_id}", json=query_data)
     
     # ==================== 任务控制API ====================
     
     def get_task_status(self, task_id: str) -> Dict[str, Any]:
         """获取任务状态"""
-        response = self._request("GET", f"/tasks/{task_id}")
-        return response.json()
+        return self.get(f"/tasks/{task_id}")
     
     def get_task_progress(self, task_id: str) -> Dict[str, Any]:
         """获取任务进度"""
-        response = self._request("GET", f"/tasks/{task_id}/progress")
-        return response.json()
+        return self.get(f"/tasks/{task_id}/progress")
     
     def cancel_task(self, task_id: str, force: bool = False) -> Dict[str, Any]:
         """取消任务"""
         params = {"force": force} if force else {}
+        # DELETE方法不支持params，需要用_request方法
         response = self._request("DELETE", f"/tasks/{task_id}", params=params)
-        return response.json()
+        result = response.json()
+        # 统一处理响应格式，支持新的BaseResponse格式
+        return result.get("data", result) if isinstance(result, dict) and "data" in result else result
     
     def delete_task(self, task_id: str) -> Dict[str, Any]:
         """删除任务"""
-        response = self._request("DELETE", f"/tasks/{task_id}/delete")
-        return response.json()
+        return self.delete(f"/tasks/{task_id}/delete")
     
     def pause_task(self, task_id: str) -> Dict[str, Any]:
         """暂停任务"""
-        response = self._request("PUT", f"/tasks/{task_id}/pause")
-        return response.json()
+        return self.put(f"/tasks/{task_id}/pause")
     
     def resume_task(self, task_id: str) -> Dict[str, Any]:
         """恢复任务"""
-        response = self._request("PUT", f"/tasks/{task_id}/resume")
-        return response.json()
+        return self.put(f"/tasks/{task_id}/resume")
     
     def list_tasks(
         self,
@@ -537,29 +646,28 @@ class APIClient:
             params["status"] = status
         if task_type:
             params["task_type"] = task_type
-        response = self._request("GET", "/tasks/", params=params)
-        return response.json()
+        return self.get("/tasks/", params=params)
     
     def get_user_tasks(self, user_id: int) -> Dict[str, Any]:
         """获取用户的任务列表"""
-        response = self._request("GET", f"/users/{user_id}/tasks")
-        return response.json()
+        return self.get(f"/users/{user_id}/tasks")
     
     def get_task_stats(self) -> Dict[str, Any]:
         """获取任务统计信息"""
-        response = self._request("GET", "/tasks/stats/overview")
-        return response.json()
+        return self.get("/tasks/stats/overview")
     
     def cleanup_completed_tasks(self) -> Dict[str, Any]:
         """清理已完成的任务"""
-        response = self._request("DELETE", "/tasks/")
-        return response.json()
+        return self.delete("/tasks/")
     
     def cleanup_invalid_tasks(self, max_pending_time: int = 300) -> Dict[str, Any]:
         """清理无效任务"""
         params = {"max_pending_time": max_pending_time}
+        # DELETE方法不支持params，需要用_request方法
         response = self._request("DELETE", "/tasks/cleanup/invalid", params=params)
-        return response.json()
+        result = response.json()
+        # 统一处理响应格式，支持新的BaseResponse格式
+        return result.get("data", result) if isinstance(result, dict) and "data" in result else result
 
 # 全局API客户端实例
 api_client = APIClient()

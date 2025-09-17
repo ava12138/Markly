@@ -9,7 +9,11 @@ from fastapi import APIRouter, HTTPException, Query, Body
 from pydantic import BaseModel
 from db import exam_exists, list_images_by_exam, get_unrecognized_images
 from core.image_manager import ImageManager
-from backend.schemas import ImagesResponse, ImageInfo
+from backend.schemas import ImagesResponse, ImageInfo, BaseResponse, create_data_response, create_error_response_pydantic
+from backend.error_codes import ErrorCodes
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/images",
@@ -25,7 +29,7 @@ class AssignImageRequest(BaseModel):
 class ImagePathResponse(BaseModel):
     path: Optional[str]
 
-@router.post("/assign-image", response_model=ImagePathResponse, summary="为指定题目分配图片路径")
+@router.post("/assign-image", response_model=BaseResponse, summary="为指定题目分配图片路径")
 async def assign_image_to_question_endpoint(request: AssignImageRequest):
     """
     根据考试ID、学生ID和题目ID，获取分配给该题目的单个图片绝对路径。
@@ -37,34 +41,16 @@ async def assign_image_to_question_endpoint(request: AssignImageRequest):
             question_id=request.question_id,
             is_original=request.is_original
         )
-        return ImagePathResponse(path=str(path) if path else None)
+        
+        # 如果path为None，说明学生不存在或图片不存在，这是业务逻辑错误
+        if path is None:
+            logger.error(f"图片分配失败: exam_id={request.exam_id}, student_id={request.student_id}, question_id={request.question_id}")
+            return create_error_response_pydantic(
+                ErrorCodes.STUDENT_NOT_FOUND,
+                "学生不存在或图片不存在"
+            )
+        
+        return create_data_response({"path": str(path)})
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@router.get("/unrecognized/{exam_id}", response_model=ImagesResponse, summary="列出指定考试的未识别图片记录")
-async def list_unrecognized_images_for_exam(exam_id: str) -> ImagesResponse:
-    """根据考试 ID 返回所有未识别图片记录。
-
-    Args:
-        exam_id: 考试/试卷 ID。
-    """
-    if not exam_exists(exam_id):
-        raise HTTPException(status_code=404, detail=f"考试 {exam_id} 未找到")
-
-    rows = get_unrecognized_images(exam_id)
-    images: List[ImageInfo] = [ImageInfo(**row) for row in rows]
-    return ImagesResponse(exam_id=exam_id, images=images)
-
-@router.get("/{exam_id}", response_model=ImagesResponse, summary="列出指定考试的全部图片记录")
-async def list_images_for_exam(exam_id: str) -> ImagesResponse:
-    """根据考试 ID 返回所有图片记录。
-
-    Args:
-        exam_id: 考试/试卷 ID。
-    """
-    if not exam_exists(exam_id):
-        raise HTTPException(status_code=404, detail=f"考试 {exam_id} 未找到")
-
-    rows = list_images_by_exam(exam_id)
-    images: List[ImageInfo] = [ImageInfo(**row) for row in rows]
-    return ImagesResponse(exam_id=exam_id, images=images)  
+        logger.error(f"为指定题目分配图片路径失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"文件操作失败: {str(e)}")

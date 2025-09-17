@@ -5,7 +5,7 @@ from PIL import Image
 from ...base import BaseOCRRecognizer
 from .service import get_ocr_service
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 class LocalRecognizer(BaseOCRRecognizer):

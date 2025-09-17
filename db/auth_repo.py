@@ -118,7 +118,7 @@ def get_session(session_token: str) -> Optional[UserSession]:
     sql = """
     SELECT id, user_id, session_token, expires_at, created_at
     FROM user_sessions
-    WHERE session_token = ? AND expires_at > CURRENT_TIMESTAMP
+    WHERE session_token = ? AND expires_at > datetime('now','localtime')
     """
     
     db = _get_db()
@@ -209,7 +209,7 @@ def cleanup_expired_sessions() -> int:
     """
     logger.debug("清理过期会话")
     
-    sql = "DELETE FROM user_sessions WHERE expires_at <= CURRENT_TIMESTAMP"
+    sql = "DELETE FROM user_sessions WHERE expires_at <= datetime('now','localtime')"
     
     db = _get_db()
     try:

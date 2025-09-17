@@ -6,7 +6,8 @@ from typing import Optional
 
 from db import (
     get_result,
-    get_result_for_student,
+    get_results_by_student,
+    get_results_by_question,
     upsert_ocr_result,
     record_grading_operation,
     get_manual_score_for_student_question,
@@ -16,11 +17,20 @@ from backend.deps import require_authenticated_user
 from backend.schemas import (
     SingleResultResponse,
     StudentResultsResponse,
+    QuestionGradingResponse,
+    StudentAnswerResult,
+    PaginationInfo,
     UpdateOcrResponse,
     UpdateGradeResponse,
-    ManualScoreResponse
+    ManualScoreResponse,
+    BaseResponse,
+    ErrorResponse,
+    create_data_response,
+    create_error_response_pydantic
 )
+from backend.error_codes import ErrorCodes, ErrorMessages
 from schemas import User, OcrResult
+from core.image_manager import ImageManager
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
@@ -30,8 +40,8 @@ router = APIRouter(
 
 # ===== API 端点 =====
 
-@router.get("/{exam_id}/{student_id}/{question_id}", response_model=SingleResultResponse, summary="获取学生单个题目结果")
-async def get_student_single_result(exam_id: str, student_id: int, question_id: int):
+@router.get("/{exam_id}/students/{student_id}/{question_id}", response_model=BaseResponse, summary="获取学生单个题目结果")
+async def get_single_result_by_ids(exam_id: str, student_id: int, question_id: int):
     """
     获取学生单个题目的识别与评分结果
     
@@ -42,9 +52,10 @@ async def get_student_single_result(exam_id: str, student_id: int, question_id: 
     """
     result = get_result(exam_id, student_id, question_id)
     if not result:
-        raise HTTPException(status_code=404, detail=f"未找到OCR结果")
+        logger.error(f"未找到OCR结果: exam_id={exam_id}, student_id={student_id}, question_id={question_id}")
+        return create_error_response_pydantic(ErrorCodes.OCR_NOT_FOUND)
     
-    return SingleResultResponse(
+    single_result = SingleResultResponse(
         exam_id=exam_id,
         student_id=student_id,
         question_id=question_id,
@@ -54,9 +65,10 @@ async def get_student_single_result(exam_id: str, student_id: int, question_id: 
         created_at=result.get("created_at"),
         updated_at=result.get("updated_at")
     )
+    return create_data_response(single_result)
 
-@router.get("/{exam_id}/{student_id}", response_model=StudentResultsResponse, summary="获取学生所有题目结果")
-async def get_student_results(exam_id: str, student_id: int):
+@router.get("/{exam_id}/students/{student_id}", response_model=BaseResponse, summary="获取学生所有题目结果")
+async def get_results_by_student_endpoint(exam_id: str, student_id: int):
     """
     获取学生所有题目的识别与评分结果
     
@@ -64,16 +76,113 @@ async def get_student_results(exam_id: str, student_id: int):
         exam_id: 考试ID
         student_id: 学生ID
     """
-    result = get_result_for_student(exam_id, student_id)
+    result = get_results_by_student(exam_id, student_id)
     if not result:
-        raise HTTPException(status_code=404, detail=f"未找到OCR结果")
-    return StudentResultsResponse(
+        logger.error(f"未找到学生OCR结果: exam_id={exam_id}, student_id={student_id}")
+        return create_error_response_pydantic(ErrorCodes.OCR_NOT_FOUND)
+    
+    # 为每个结果添加图片URL
+    for item in result:
+        question_id = item.get("question_id")
+        if question_id:
+            image_path = ImageManager.assign_image_to_question(exam_id, student_id, question_id)
+            if image_path and image_path.exists():
+                item["image_url"] = str(image_path).replace("/data/lzx", "/static", 1)
+            else:
+                item["image_url"] = None
+
+    student_results = StudentResultsResponse(
         exam_id=exam_id,
         student_id=student_id,
         results=result
     )
+    return create_data_response(student_results)
 
-@router.patch("/ocr/{exam_id}/{student_id}/{question_id}", response_model=UpdateOcrResponse, summary="修订 OCR 文本并记录历史")
+@router.get("/{exam_id}/questions/{question_id}", response_model=BaseResponse, summary="分页获取单个题目的所有学生作答")
+async def get_results_by_question_endpoint(
+    exam_id: str, 
+    question_id: int, 
+    page: int = 1, 
+    page_size: int = 50
+):
+    """
+    分页获取单个题目的所有学生作答情况，用于按题阅卷。
+    """
+    import math
+    from core.image_manager import ImageManager
+
+    # 1. 从数据库获取分页数据和总数
+    results, total_records = get_results_by_question(exam_id, question_id, page, page_size)
+
+    if not results:
+        # 即使没有结果，也返回正确的分页结构
+        pagination = PaginationInfo(
+            current_page=page,
+            page_size=page_size,
+            total_records=0,
+            total_pages=0
+        )
+        response_data = QuestionGradingResponse(
+            exam_id=exam_id,
+            question_id=question_id,
+            pagination=pagination,
+            answers=[]
+        )
+        return create_data_response(response_data)
+
+    # --- 性能优化：批量获取图片URL ---
+    # 2. 收集当前页所有学生ID
+    student_ids = [item.get("student_id") for item in results if item.get("student_id")]
+
+    # 3. 单次调用批量获取图片路径
+    image_path_map = {}
+    if student_ids:
+        image_path_map = ImageManager.batch_assign_images_to_question(
+            exam_id, question_id, student_ids
+        )
+
+    # 4. 为当前页的数据添加 image_url
+    answer_results = []
+    for item in results:
+        student_id = item.get("student_id")
+        image_path = image_path_map.get(student_id) # 从map中高效获取
+        
+        image_url = None
+        if image_path and image_path.exists():
+            image_url = str(image_path).replace("/data/lzx", "/static", 1)
+        
+        answer_results.append(
+            StudentAnswerResult(
+                student_id=student_id,
+                secret_code=item.get("secret_code"),
+                recognized_text=item.get("recognized_text"),
+                score=item.get("score"),
+                grader_comment=item.get("grader_comment"),
+                image_url=image_url
+            )
+        )
+
+    # 5. 构建分页信息
+    total_pages = math.ceil(total_records / page_size)
+    pagination = PaginationInfo(
+        current_page=page,
+        page_size=page_size,
+        total_records=total_records,
+        total_pages=total_pages
+    )
+
+    # 6. 构建完整响应
+    response_data = QuestionGradingResponse(
+        exam_id=exam_id,
+        question_id=question_id,
+        pagination=pagination,
+        answers=answer_results
+    )
+    
+    return create_data_response(response_data)
+
+
+@router.patch("/ocr/{exam_id}/{student_id}/{question_id}", response_model=BaseResponse, summary="修订 OCR 文本并记录历史")
 async def update_ocr_text_with_history(
     exam_id: str,
     student_id: int,
@@ -100,10 +209,12 @@ async def update_ocr_text_with_history(
         user_id = data.get("user_id")
         
         if not recognized_text:
-            raise HTTPException(status_code=400, detail="缺少recognized_text参数")
+            logger.error(f"缺少recognized_text参数: exam_id={exam_id}, student_id={student_id}, question_id={question_id}")
+            return create_error_response_pydantic(ErrorCodes.VALIDATION_MISSING_FIELD, "缺少recognized_text参数")
         
         if not user_id:
-            raise HTTPException(status_code=400, detail="缺少user_id参数，无法记录操作历史")
+            logger.error(f"缺少user_id参数: exam_id={exam_id}, student_id={student_id}, question_id={question_id}")
+            return create_error_response_pydantic(ErrorCodes.VALIDATION_MISSING_FIELD, "缺少user_id参数，无法记录操作历史")
         
         # 1. 获取旧值用于历史记录
         old_result = get_result(exam_id, student_id, question_id)
@@ -133,12 +244,13 @@ async def update_ocr_text_with_history(
             new_score=None
         )
         
-        return UpdateOcrResponse(
+        ocr_response = UpdateOcrResponse(
             ok=True,
             message="OCR文本修订成功，操作历史已记录",
             old_text=old_text,
             new_text=recognized_text
         )
+        return create_data_response(ocr_response)
         
     except HTTPException:
         raise
@@ -147,7 +259,7 @@ async def update_ocr_text_with_history(
         raise HTTPException(status_code=500, detail=f"修订OCR文本失败: {str(e)}")
 
 
-@router.patch("/grade/{exam_id}/{student_id}/{question_id}", response_model=UpdateGradeResponse, summary="修订评分结果并记录历史")
+@router.patch("/grade/{exam_id}/{student_id}/{question_id}", response_model=BaseResponse, summary="修订评分结果并记录历史")
 async def update_grade_result_with_history(
     exam_id: str,
     student_id: int,
@@ -174,24 +286,27 @@ async def update_grade_result_with_history(
         user_id = data.get("user_id")
         
         if score is None:
-            raise HTTPException(status_code=400, detail="缺少score参数")
+            logger.error(f"缺少score参数: exam_id={exam_id}, student_id={student_id}, question_id={question_id}")
+            return create_error_response_pydantic(ErrorCodes.VALIDATION_MISSING_FIELD, "缺少score参数")
         
         if not user_id:
-            raise HTTPException(status_code=400, detail="缺少user_id参数，无法记录操作历史")
+            logger.error(f"缺少user_id参数: exam_id={exam_id}, student_id={student_id}, question_id={question_id}")
+            return create_error_response_pydantic(ErrorCodes.VALIDATION_MISSING_FIELD, "缺少user_id参数，无法记录操作历史")
         
         # 1. 获取旧值用于历史记录
         old_result = get_result(exam_id, student_id, question_id)
         old_score = old_result.get("score") if old_result else None
         
         # 2. 更新评分结果
-        upsert_grade_result(
+        from schemas import GradeResult
+        grade_result = GradeResult(
             exam_id=exam_id,
             student_id=student_id,
             question_id=question_id,
             score=score,
             grader_comment=grader_comment,
-            user_id=user_id
         )
+        upsert_grade_result(grade_result, user_id=user_id)
         
         # 3. 记录操作历史
         record_grading_operation(
@@ -206,12 +321,13 @@ async def update_grade_result_with_history(
             new_score=score
         )
         
-        return UpdateGradeResponse(
+        grade_response = UpdateGradeResponse(
             ok=True,
             message="评分结果修订成功，操作历史已记录",
             old_score=old_score,
             new_score=score
         )
+        return create_data_response(grade_response)
         
     except HTTPException:
         raise
@@ -220,13 +336,14 @@ async def update_grade_result_with_history(
         raise HTTPException(status_code=500, detail=f"修订评分结果失败: {str(e)}")
 
 
-@router.get("/ungraded/{exam_id}", summary="获取未评分结果")
+@router.get("/ungraded/{exam_id}", response_model=BaseResponse, summary="获取未评分结果")
 async def get_ungraded_results_endpoint(exam_id: str):
     """获取指定考试的未评分结果列表"""
     from db import get_ungraded_results
-    return get_ungraded_results(exam_id)
+    ungraded_results = get_ungraded_results(exam_id)
+    return create_data_response(ungraded_results)
 
-@router.get("/manual-score/{exam_id}/{secret_code}/{question_id}", response_model=ManualScoreResponse, summary="获取学生题目人工分数")
+@router.get("/manual-score/{exam_id}/{secret_code}/{question_id}", response_model=BaseResponse, summary="获取学生题目人工分数")
 async def get_student_manual_score(exam_id: str, secret_code: str, question_id: int):
     """
     获取学生指定题目的人工评分分数
@@ -241,7 +358,8 @@ async def get_student_manual_score(exam_id: str, secret_code: str, question_id: 
     """
     try:
         manual_score = get_manual_score_for_student_question(exam_id, secret_code, question_id)
-        return ManualScoreResponse(manual_score=manual_score)
+        manual_score_response = ManualScoreResponse(manual_score=manual_score)
+        return create_data_response(manual_score_response)
     except Exception as e:
         logger.error(f"获取学生人工分数失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取人工分数失败: {str(e)}")

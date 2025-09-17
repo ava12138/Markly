@@ -7,8 +7,10 @@ from typing import List, Dict, Any
 from db import upsert_grade_result, get_exam_paper, get_ungraded_results, batch_update_students_total_score
 from backend.schemas import (
     GradeResponse, GradeItem, GradeRequest, UpsertGradeRequest,
-    BatchGradeUngradedRequest, TaskStartResponse
+    BatchGradeUngradedRequest, TaskStartResponse,
+    BaseResponse, create_data_response, create_error_response_pydantic
 )
+from backend.error_codes import ErrorCodes
 from core.graders import perform_grade
 from core.task_manager import task_manager
 from schemas import GradeResult
@@ -21,33 +23,38 @@ router = APIRouter(
     tags=["智能评分"],
 )
 
-@router.post("/", response_model=GradeResponse, summary="单次阅卷")
+@router.post("/", response_model=BaseResponse, summary="单次阅卷")
 async def grade_questions(req: GradeRequest):
     paper = get_exam_paper(req.exam_id)
     if not paper:
-        raise HTTPException(status_code=404, detail=f"试卷 {req.exam_id} 不存在")
+        logger.error(f"试卷 {req.exam_id} 不存在")
+        return create_error_response_pydantic(ErrorCodes.EXAM_NOT_FOUND)
 
     qid_map = {q.id: q for q in paper.questions}
     questions, answers = [], []
     for item in req.answers:
         q = qid_map.get(item.question_id)
         if not q:
-            raise HTTPException(status_code=400, detail=f"题目 {item.question_id} 不属于试卷 {req.exam_id}")
+            return create_error_response_pydantic(ErrorCodes.GRADE_QUESTION_NOT_MATCH)
         questions.append(q)
         answers.append(item.answer_text)
 
     try:
         grade_results = perform_grade(questions, answers, req.mode)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"评分失败: {exc}")
+        logger.error(f"评分失败: {exc}")
+        return create_error_response_pydantic(
+            ErrorCodes.GRADE_CALCULATE_FAILED,
+            f"评分失败: {exc}"
+        )
 
     resp_items: List[GradeItem] = []
     for gr in grade_results:
         resp_items.append(GradeItem(question_id=gr.question_id, score=gr.score, grader_comment=gr.grader_comment))
 
-    return GradeResponse(results=resp_items)
+    return create_data_response({"results": [item.model_dump() for item in resp_items]})
 
-@router.post("/batch", response_model=TaskStartResponse, summary="批量处理未评分数据")
+@router.post("/batch", response_model=BaseResponse, summary="批量处理未评分数据")
 async def batch_grade_ungraded(
     req: BatchGradeUngradedRequest,
     background_tasks: BackgroundTasks
@@ -66,16 +73,18 @@ async def batch_grade_ungraded(
     # 1. 获取试卷信息
     paper = get_exam_paper(req.exam_id)
     if not paper:
-        raise HTTPException(status_code=404, detail=f"试卷 {req.exam_id} 不存在")
+        logger.error(f"试卷 {req.exam_id} 不存在")
+        return create_error_response_pydantic(ErrorCodes.EXAM_NOT_FOUND)
     
     # 2. 获取未评分数据
     ungraded_data = get_ungraded_results(req.exam_id)
     if not ungraded_data:
-        return TaskStartResponse(
-            task_id="",
-            status="no_data",
-            message="没有找到未评分的数据"
-        )
+        logger.error(f"没有找到未评分的数据")
+        return create_data_response({
+            "task_id": "",
+            "status": "no_data",
+            "message": "没有找到未评分的数据"
+        })
     
     # 3. 创建任务 - 立即创建，不等待数据计算
     task_id = task_manager.create_task(
@@ -103,13 +112,13 @@ async def batch_grade_ungraded(
     # 5. 立即返回，不等待后台任务启动
     logger.info(f"异步批量评分任务已启动: task_id={task_id}")
     
-    return TaskStartResponse(
-        task_id=task_id,
-        status="started",
-        message="任务已启动，请通过task_id查询进度"
-    )
+    return create_data_response({
+        "task_id": task_id,
+        "status": "started",
+        "message": "任务已启动，请通过task_id查询进度"
+    })
 
-@router.put("/", response_model=GradeResponse, summary="保存评分结果")
+@router.put("/", response_model=BaseResponse, summary="保存评分结果")
 async def upsert_grade_result_endpoint(req: UpsertGradeRequest):
     """
     接收评分结果并批量写入数据库。
@@ -128,20 +137,20 @@ async def upsert_grade_result_endpoint(req: UpsertGradeRequest):
             upsert_grade_result(grade_result, user_id=req.user_id)
             resp_items.append(answer)
         except Exception as exc:
-            # 在循环中，如果一个失败了，最好能记录日志并继续
-            # 但为了保持与旧逻辑一致，我们暂时直接抛出异常
+            logger.error(f"写入阅卷结果失败: {exc}")
             raise HTTPException(status_code=500, detail=f"写入阅卷结果失败: {exc}")
             
-    return GradeResponse(results=resp_items)
+    return create_data_response({"results": [item.model_dump() for item in resp_items]})
 
 
-@router.get("/progress/{task_id}", summary="获取批量评分进度")
+@router.get("/progress/{task_id}", response_model=BaseResponse, summary="获取批量评分进度")
 async def get_grade_progress(task_id: str):
     """获取批量评分处理的进度信息"""
     progress = task_manager.get_progress(task_id)
     if not progress:
-        raise HTTPException(status_code=404, detail="未找到该任务")
-    return progress
+        logger.error(f"未找到任务: {task_id}")
+        return create_error_response_pydantic(ErrorCodes.TASK_NOT_FOUND)
+    return create_data_response(progress)
 
 
 async def _process_grade_batch_async(

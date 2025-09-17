@@ -25,6 +25,7 @@ from ui.comparison_components import ComparisonUIComponents as ComparisonUI
 from ui.dashboard_components import DashboardUIComponents as DashboardUI
 from ui.auth_components import AuthUIComponents as AuthUI
 from ui.base_components import BaseUIComponents
+from ui.global_components import GlobalUIComponents
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -97,17 +98,26 @@ def display_main_content():
     # 显示统一的用户信息栏
     AuthUI.show_unified_user_info_bar()
     
-    # 创建两个tab：阅卷情况和质检对比
+    selected_exam_id = GlobalUIComponents.create_global_exam_selector(
+        label="选择要分析的试卷",
+        key="comparison_global_exam_selector"
+    )
+    
+    if not selected_exam_id:
+        st.warning("请先选择试卷")
+        return
+    
+    # 创建两个tab：质检对比和阅卷情况
     tab1, tab2 = st.tabs(["🔍 质检对比", "📊 阅卷情况"])
 
     with tab1:
         # 质检对比界面
-        ComparisonUI.show_quality_comparison()
+        ComparisonUI.show_quality_comparison(selected_exam_id)
 
     with tab2:
         st.markdown("## 阅卷情况统计")
         # 阅卷情况界面
-        DashboardUI.show_grading_status()
+        DashboardUI.show_grading_status(selected_exam_id)
     
 
 

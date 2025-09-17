@@ -4,10 +4,37 @@ from __future__ import annotations
 后端 FastAPI 层专用的请求 / 响应 Pydantic 模型，与 core.schemas 解耦。
 """
 
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Union
 from pydantic import BaseModel, Field
 
 from schemas import ExamPaper
+from .error_codes import ErrorCodes, ErrorMessages, create_error_response, create_success_response
+
+
+# ===== 统一响应格式 =====
+
+class BaseResponse(BaseModel):
+    """统一的API响应格式"""
+    data: Dict[str, Any] = Field(..., description="响应数据")
+    errCode: Optional[str] = Field(None, description="错误码")
+    errMsg: Optional[str] = Field(None, description="错误信息")
+
+
+class SuccessResponse(BaseResponse):
+    """成功响应的便捷类"""
+    def __init__(self, data: Dict[str, Any], **kwargs):
+        super().__init__(data=data, errCode=None, errMsg=None, **kwargs)
+
+
+class ErrorResponse(BaseResponse):
+    """错误响应的便捷类"""
+    def __init__(self, errCode: str, errMsg: str, data: Optional[Dict[str, Any]] = None, **kwargs):
+        super().__init__(
+            data=data or {},
+            errCode=errCode,
+            errMsg=errMsg,
+            **kwargs
+        )
 
 
 class OCRRequest(BaseModel):
@@ -94,6 +121,30 @@ class QuestionResult(BaseModel):
     recognized_text: Optional[str] = None
     score: Optional[float] = None
     grader_comment: Optional[str] = None
+    image_url: Optional[str] = None
+
+
+class StudentAnswerResult(BaseModel):
+    student_id: int
+    secret_code: str
+    recognized_text: Optional[str] = None
+    score: Optional[float] = None
+    grader_comment: Optional[str] = None
+    image_url: Optional[str] = None
+
+
+class PaginationInfo(BaseModel):
+    current_page: int
+    page_size: int
+    total_records: int
+    total_pages: int
+
+
+class QuestionGradingResponse(BaseModel):
+    exam_id: str
+    question_id: int
+    pagination: PaginationInfo
+    answers: List[StudentAnswerResult]
 
 
 class StudentResultsResponse(BaseModel):
@@ -272,11 +323,61 @@ class GradingStatusResponse(BaseModel):
     question_difficulty: List[Dict[str, Any]] = Field(..., description="题目难度分析")
 
 
+class QualityComparisonFilters(BaseModel):
+    """质量对比筛选条件"""
+    comparison_type: Optional[str] = Field(None, description="对比类型: 'total'(总分) | 'item'(逐题) | 'all'(全部)")
+    compare_flags: Optional[List[int]] = Field(None, description="对比结果标志: 0=不一致, 1=一致, 2=阈值内, 3=异常")
+    question_ids: Optional[List[int]] = Field(None, description="题目ID列表，仅当comparison_type为'item'时有效")
+    secret_codes: Optional[List[str]] = Field(None, description="学生密号列表")
+
+
+class QualityComparisonQuery(BaseModel):
+    """质量对比查询参数"""
+    filters: Optional[QualityComparisonFilters] = Field(None, description="筛选条件")
+    page: int = Field(1, ge=1, description="页码，从1开始")
+    page_size: int = Field(20, ge=1, le=100, description="每页条数，1-100")
+    order_by: Optional[str] = Field("secret_code", description="排序字段: 'secret_code' | 'question_id' | 'diff_abs'")
+    order_desc: bool = Field(False, description="是否降序排列")
+    skip_global_stats: bool = Field(False, description="是否跳过全局统计计算（提高性能）")
+
+
+class QualityComparisonItem(BaseModel):
+    """质量对比单项数据"""
+    exam_id: str = Field(..., description="试卷ID")
+    secret_code: str = Field(..., description="学生密号")
+    question_id: Optional[int] = Field(None, description="题目ID，总分对比时为None")
+    manual_score: float = Field(..., description="人工评分")
+    ai_score: float = Field(..., description="AI评分")
+    score_diff: float = Field(..., description="分数差异(绝对值)")
+    compare_flag: int = Field(..., description="对比标志: 0=不一致, 1=一致, 2=阈值内, 3=异常")
+    threshold: float = Field(..., description="该项的判定阈值")
+    absent: Optional[bool] = Field(None, description="是否缺考，仅总分对比时有值")
+
+
+class QualityComparisonStats(BaseModel):
+    """质量对比全局统计"""
+    total_records: int = Field(..., description="全部记录数")
+    comparison_type_stats: Dict[str, Dict[str, Union[int, float]]] = Field(..., description="按对比类型分组的统计")
+    flag_stats: Dict[str, int] = Field(..., description="按对比标志分组的统计（数量）")
+    flag_rates: Dict[str, float] = Field(..., description="各标志的比例（百分比）")
+
+
+class QualityComparisonPagination(BaseModel):
+    """分页信息"""
+    current_page: int = Field(..., description="当前页码")
+    page_size: int = Field(..., description="每页条数")
+    total_records: int = Field(..., description="符合条件的总记录数")
+    total_pages: int = Field(..., description="总页数")
+    has_next: bool = Field(..., description="是否有下一页")
+    has_prev: bool = Field(..., description="是否有上一页")
+
+
 class QualityComparisonResponse(BaseModel):
     """质量对比数据响应"""
-    total_comparison: List[Dict[str, Any]] = Field(..., description="总分对比数据")
-    item_comparison: List[Dict[str, Any]] = Field(..., description="逐题对比数据")
-    stats: Dict[str, Any] = Field(..., description="统计信息")
+    items: List[QualityComparisonItem] = Field(..., description="当前页的对比数据")
+    pagination: QualityComparisonPagination = Field(..., description="分页信息")
+    global_stats: QualityComparisonStats = Field(..., description="全局统计信息")
+    filters_applied: Optional[QualityComparisonFilters] = Field(None, description="应用的筛选条件")
 
 
 class ClearMismatchedResponse(BaseModel):
@@ -429,5 +530,106 @@ class TaskStatsResponse(BaseModel):
     cancelled_tasks: int = Field(..., description="已取消任务数")
     avg_completion_time: Optional[float] = Field(None, description="平均完成时间")
     success_rate: float = Field(..., description="成功率")
+
+
+# ===== 统一响应格式包装函数 =====
+
+def create_data_response(data: Any) -> BaseResponse:
+    """
+    创建标准的成功响应格式
+    
+    Args:
+        data: 要包装的数据，可以是任意类型
+        
+    Returns:
+        BaseResponse: 统一格式的响应
+    """
+    # 如果data是Pydantic模型，转换为字典
+    if hasattr(data, 'model_dump'):
+        data_dict = data.model_dump()
+    elif hasattr(data, 'dict'):  # 向后兼容旧版本
+        data_dict = data.dict()
+    elif isinstance(data, list):
+        # 处理列表，可能包含Pydantic模型
+        data_dict = []
+        for item in data:
+            if hasattr(item, 'model_dump'):
+                data_dict.append(item.model_dump())
+            elif hasattr(item, 'dict'):  # 向后兼容旧版本
+                data_dict.append(item.dict())
+            else:
+                data_dict.append(item)
+    else:
+        data_dict = data
+        
+    return BaseResponse(
+        data=data_dict if isinstance(data_dict, dict) else {"result": data_dict},
+        errCode=None,
+        errMsg=None
+    )
+
+
+def create_list_response(items: List[Any], list_key: str = "items") -> BaseResponse:
+    """
+    创建列表数据的标准响应格式
+    
+    Args:
+        items: 列表数据
+        list_key: 列表在data中的键名
+        
+    Returns:
+        BaseResponse: 统一格式的响应
+    """
+    # 处理列表中的Pydantic模型
+    processed_items = []
+    for item in items:
+        if hasattr(item, 'model_dump'):
+            processed_items.append(item.model_dump())
+        elif hasattr(item, 'dict'):  # 向后兼容旧版本
+            processed_items.append(item.dict())
+        else:
+            processed_items.append(item)
+    
+    return BaseResponse(
+        data={list_key: processed_items},
+        errCode=None,
+        errMsg=None
+    )
+
+
+def create_error_response_pydantic(error_code: str, custom_message: str = None) -> BaseResponse:
+    """
+    创建标准的Pydantic错误响应
+    
+    Args:
+        error_code: 错误码
+        custom_message: 自定义错误信息，如果不提供则使用默认信息
+        
+    Returns:
+        BaseResponse: 统一格式的错误响应
+    """
+    message = custom_message or ErrorMessages.get_message(error_code)
+    return BaseResponse(
+        data={},
+        errCode=error_code,
+        errMsg=message
+    )
+
+
+def create_message_response(message: str) -> BaseResponse:
+    """
+    创建标准的消息响应格式
+    
+    Args:
+        message: 响应消息
+        
+    Returns:
+        BaseResponse: 统一格式的响应
+    """
+    return BaseResponse(
+        data={"message": message},
+        errCode=None,
+        errMsg=None
+    )
 
 

@@ -13,6 +13,7 @@ from services.api_client import api_client
 from utils.file_utils import load_exam_paper
 from schemas import UIConfig 
 from services.config_service import ConfigManager as CfgManager
+from services.exam_service import ExamService
 
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,14 @@ class SessionManager:
         """
         初始化阅卷页面专属字段。
         """
+        # 统一加载所有考试信息列表，供全局选择器使用
+        if 'all_exams_list' not in st.session_state:
+            try:
+                st.session_state.all_exams_list = ExamService.list_exams()
+            except Exception as e:
+                logger.error(f"初始化加载试卷列表失败: {e}")
+                st.session_state.all_exams_list = []
+
         # 注意：current_ocr_mode 和 current_grader_mode 的初始化已移至页面
         if 'exam_papers' not in st.session_state:
             st.session_state.exam_papers = SessionManager.load_available_papers(project_root / "data")
@@ -121,6 +130,26 @@ class SessionManager:
             st.session_state.secret_code_map = {}
         if "current_exam_id_for_students" not in st.session_state:
             st.session_state.current_exam_id_for_students = None
+        
+        # “按学生阅卷”模式专属状态
+        if 'current_student_id' not in st.session_state:
+            st.session_state.current_student_id = None
+        
+        # “按题目阅卷”模式专属状态
+        if 'grading_by_question_mode' not in st.session_state:
+            st.session_state.grading_by_question_mode = {
+                "current_exam_id": None, # 记录当前选择的试卷
+                "current_question_id": None, # 记录当前选择的题目
+                "current_page_num": 1,
+                "total_pages": 0,
+                "current_answer_index": 0,
+                "answers_data": [],
+                "pagination_info": None,
+                
+                # 新增：用于精确追踪当前加载的数据属于哪个试卷/题目
+                "current_exam_id_loaded_for": None,
+                "current_question_id_loaded_for": None,
+            }
         
     @staticmethod
     def initialize_paper_input_page_state():
@@ -142,12 +171,12 @@ class SessionManager:
     def initialize_user_management_page_state():
         """
         初始化用户管理页面专属字段。
+        注意：不在此处预加载用户列表，因为此时用户可能还未认证。
+        用户列表将在认证成功后按需加载。
         """
         if 'user_list' not in st.session_state:
-            try:
-                st.session_state.user_list = api_client.list_users()
-            except Exception:
-                st.session_state.user_list = []
+            # 初始化为空列表，避免在未认证状态下调用API
+            st.session_state.user_list = []
 
     @staticmethod
     def initialize_dashboard_page_state():
@@ -252,6 +281,50 @@ class SessionManager:
             st.session_state[f"edited_text_{question_id}"] = ""
         return st.session_state.grading_states[question_id]
 
+
+    @staticmethod
+    def get_and_cache_single_result(exam_id: str, student_id: int, question_id: int) -> Dict[str, Any]:
+        """
+        获取单个结果，优先从会话缓存中读取，否则通过API获取并存入缓存。
+        这是一个核心的优化，避免对同一个结果的重复API调用。
+        """
+        text_key = SessionManager.get_editable_ocr_text_key(student_id, question_id)
+        score_key = SessionManager.get_score_key(student_id, question_id)
+        comment_key = SessionManager.get_comment_key(student_id, question_id)
+        
+        # 检查是否所有相关数据都已在缓存中
+        if (text_key in st.session_state and 
+            score_key in st.session_state and 
+            comment_key in st.session_state):
+            return {
+                "recognized_text": st.session_state.get(text_key),
+                "score": st.session_state.get(score_key),
+                "grader_comment": st.session_state.get(comment_key),
+            }
+
+        # 如果缓存未命中，则从API获取
+        logger.info(f"缓存未命中，为学生 {student_id} - 题目 {question_id} 执行API调用获取结果。")
+        try:
+            # 注意：这里我们不使用 ResultService，而是直接调用 api_client
+            # 因为 SessionManager 位于 services 层之下，调用 services 层会造成循环依赖
+            result = api_client.get_single_result_by_ids(exam_id, student_id, question_id)
+            
+            # 填充缓存
+            text = result.get("recognized_text", "")
+            st.session_state[text_key] = text
+            st.session_state[f"pristine_{text_key}"] = text
+            st.session_state[score_key] = result.get("score")
+            st.session_state[comment_key] = result.get("grader_comment")
+            
+            return result
+        except Exception as e:
+            # 如果API调用失败（例如404 Not Found），则缓存空值以防止重试
+            logger.warning(f"获取学生 {student_id} 题目 {question_id} 的结果失败: {e}。将缓存空值。")
+            st.session_state[text_key] = ""
+            st.session_state[f"pristine_{text_key}"] = ""
+            st.session_state[score_key] = None
+            st.session_state[comment_key] = None
+            return {}
 
     @staticmethod
     def load_available_papers(source: Path) -> Dict[str, Any]:
@@ -434,7 +507,7 @@ class SessionManager:
         """
 
         try:
-            results = api_client.get_student_results(exam_id, student_id)
+            results = api_client.get_results_by_students(exam_id, student_id)
         except Exception as e:
             logger.error(f"获取学生 {student_id} 结果失败: {e}")
             return

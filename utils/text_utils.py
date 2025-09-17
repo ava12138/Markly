@@ -411,26 +411,20 @@ def clean_recognition_text_for_matching(text: str, question_id: int) -> str:
     cleaned = cleaned.strip('.,;:，。；：')
     # 如果包含等号，保留完整等式，不进行数字提取
     if '=' in cleaned:
-        # 保留完整等式，让 simple_answer_match 处理
-        # 但是需要提取包含等号的部分，而不是整个文本
-        # 查找所有包含等号的表达式，优先匹配形如 a=... 的等式
-        # 先尝试匹配变量=表达式的格式
-        var_eqs = re.findall(r'([a-zA-Z]\s*=\s*[^,，;；\n]*)', cleaned)
-        if var_eqs:
-            # 取最后一个变量等式
-            cleaned = var_eqs[-1].strip()
+        # 优先保留完整的一条等式，避免被截断为 y=0 等不完整表达
+        eqs = re.findall(r'([^,，;；\n]*=[^,，;；\n]*)', cleaned)
+        if eqs:
+            cleaned = eqs[-1].strip()
         else:
-            # 如果没有找到变量等式，尝试匹配一般的等式
-            eqs = re.findall(r'([^,，;；\n]*=[^,，;；\n]*)', cleaned)
-            if eqs:
-                # 取最后一个等式
-                cleaned = eqs[-1].strip()
+            # 次优先匹配：仅提取位于行首或明确分隔符后的变量等式，且不允许其前面紧跟 + 或 -
+            var_eqs = re.findall(r'(?:(?<=^)|(?<=[,，;；\s]))(?!\s*[+\-])([a-zA-Z]\s*=\s*[^,，;；\n]*)', cleaned)
+            if var_eqs:
+                cleaned = var_eqs[-1].strip()
             else:
-                # 如果没有找到标准等式格式，保留包含等号的部分
-                # 从最后一个等号开始截取到末尾
+                # 兜底：从最后一个等号前若干字符开始截取
                 last_eq_pos = cleaned.rfind('=')
                 if last_eq_pos != -1:
-                    cleaned = cleaned[last_eq_pos-20:].strip()  # 保留等号前20个字符和等号后的所有内容
+                    cleaned = cleaned[max(0, last_eq_pos-20):].strip()
     else:
         # 优先提取最后一个数字作为最终答案
         match = re.search(r'(-?\s*\d+(?:\.\d+)?)(?=\s*[^\d]*$)', cleaned)
@@ -525,7 +519,7 @@ def to_slope_intercept(equation_str: str) -> str:
     返回 y=mx+b 右侧表达式字符串，失败返回None。
     """
     try:
-        from sympy import symbols, Eq, solve, simplify
+        from sympy import symbols, Eq, solve, simplify, sympify
         x, y = symbols('x y')
         # 只保留等号两边
         if '=' not in equation_str:
@@ -538,8 +532,8 @@ def to_slope_intercept(equation_str: str) -> str:
         right = right.rstrip('.,;:，。；：')
         # 构造等式
         eq = Eq(
-            simplify(latex_frac_to_python_expr(left)),
-            simplify(latex_frac_to_python_expr(right))
+            sympify(latex_frac_to_python_expr(left)),
+            sympify(latex_frac_to_python_expr(right))
         )
         # 尝试对y求解
         sol = solve(eq, y)

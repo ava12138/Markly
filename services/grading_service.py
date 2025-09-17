@@ -84,7 +84,44 @@ class GradingService:
 
     @staticmethod
     def get_score_range_detail(exam_id: str, score_range: str, page: int, page_size: int = 20) -> dict:
-        min_score, max_score = [float(x) for x in score_range.split('-')]
+        """根据分数区间获取学生明细
+
+        支持的分数区间格式：
+        - "0": 表示仅0分
+        - "min-max": 例如 "1-20"
+        - 单一数字：例如 "85"，视为 [85, 85]
+
+        Args:
+            exam_id: 试卷ID
+            score_range: 分数区间字符串
+            page: 页码，从1开始
+            page_size: 每页数量
+
+        Returns:
+            包含 total、students、page、total_pages、score_range 的字典
+        """
+        r = (score_range or "").strip()
+        # 兼容多种区间表示，避免因 "0" 或异常格式导致解析失败
+        if r == "0":
+            min_score = max_score = 0.0
+        elif "-" in r:
+            left, right = [p.strip() for p in r.split("-", 1)]
+            try:
+                min_score = float(left)
+                max_score = float(right)
+            except ValueError:
+                # 回退为单值解析
+                try:
+                    v = float(r)
+                    min_score = max_score = v
+                except Exception:
+                    min_score = max_score = 0.0
+        else:
+            try:
+                v = float(r)
+                min_score = max_score = v
+            except Exception:
+                min_score = max_score = 0.0
         offset = (page - 1) * page_size
         result = StatsService.get_students_by_score_range(exam_id, min_score, max_score, offset, page_size)
         total = result.get('total', 0)
@@ -151,7 +188,7 @@ class GradingService:
         try:
             if comment is None:
                 from services import ResultService
-                result = ResultService.get_student_single_result(exam_id, student_id, question_id)
+                result = ResultService.get_single_result_by_ids(exam_id, student_id, question_id)
                 comment = result.get("grader_comment")
             api_client.record_grade(
                 exam_id=exam_id,

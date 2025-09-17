@@ -2,16 +2,12 @@ from __future__ import annotations
 
 import logging
 from fastapi import APIRouter, HTTPException, Depends
-from utils.text_utils import calculate_dynamic_thresholds
-from typing import Optional
+from typing import Optional, Dict, Any
 
 from db import (
     get_system_overview_stats,
     get_exam_detailed_stats,
     get_grading_status_stats,
-    get_total_score_pairs,
-    get_item_score_pairs,
-    list_questions_by_exam,
 )
 from backend.deps import require_authenticated_user
 from backend.schemas import (
@@ -19,9 +15,18 @@ from backend.schemas import (
     SystemOverviewResponse,
     GradingStatusResponse,
     QualityComparisonResponse,
+    QualityComparisonQuery,
+    QualityComparisonItem,
+    QualityComparisonStats,
+    QualityComparisonPagination,
     ClearMismatchedResponse,
-    StudentsByScoreRangeResponse
+    StudentsByScoreRangeResponse,
+    BaseResponse,
+    ErrorResponse,
+    create_data_response,
+    create_error_response_pydantic
 )
+from backend.error_codes import ErrorCodes, ErrorMessages
 from schemas import User
 
 logger = logging.getLogger(__name__)
@@ -33,7 +38,7 @@ router = APIRouter(
 
 # ===== API 端点 =====
 
-@router.get("/overview", response_model=SystemOverviewResponse, summary="获取系统概览统计")
+@router.get("/overview", response_model=BaseResponse, summary="获取系统概览统计")
 async def get_system_overview(
     current_user: User = Depends(require_authenticated_user)
 ):
@@ -87,7 +92,7 @@ async def get_system_overview(
                     min_score=None
                 ))
         
-        return SystemOverviewResponse(
+        overview_response = SystemOverviewResponse(
             total_exams=stats.get("total_exams", 0),
             total_students=stats.get("total_students", 0),
             total_questions=total_questions,
@@ -100,13 +105,14 @@ async def get_system_overview(
             recent_activity_count=stats.get("recent_activities", 0),
             exams=exam_stats_list
         )
+        return create_data_response(overview_response)
         
     except Exception as e:
         logger.error(f"获取系统概览统计失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取系统统计信息失败: {str(e)}")
 
 
-@router.get("/exam/{exam_id}", response_model=ExamStatsInfo, summary="获取单个试卷统计")
+@router.get("/exam/{exam_id}", response_model=BaseResponse, summary="获取单个试卷统计")
 async def get_exam_stats(
     exam_id: str,
     current_user: User = Depends(require_authenticated_user)
@@ -124,9 +130,10 @@ async def get_exam_stats(
         stats = get_exam_detailed_stats(exam_id)
         
         if not stats:
-            raise HTTPException(status_code=404, detail=f"试卷 {exam_id} 不存在或无统计数据")
+            logger.error(f"试卷 {exam_id} 不存在或无统计数据")
+            return create_error_response_pydantic(ErrorCodes.EXAM_NOT_FOUND)
         
-        return ExamStatsInfo(
+        exam_stats = ExamStatsInfo(
             exam_id=exam_id,
             exam_name=stats.get("exam_name", "未知试卷"),
             total_students=stats.get("student_count", 0),
@@ -137,6 +144,7 @@ async def get_exam_stats(
             max_score=None,  # 可以后续添加到stats_repo中
             min_score=None   # 可以后续添加到stats_repo中
         )
+        return create_data_response(exam_stats)
         
     except HTTPException:
         raise
@@ -145,7 +153,7 @@ async def get_exam_stats(
         raise HTTPException(status_code=500, detail=f"获取试卷统计信息失败: {str(e)}")
 
 
-@router.get("/grading-status/{exam_id}", response_model=GradingStatusResponse, summary="获取试卷阅卷情况统计")
+@router.get("/grading-status/{exam_id}", response_model=BaseResponse, summary="获取试卷阅卷情况统计")
 async def get_grading_status(
     exam_id: str,
     current_user: User = Depends(require_authenticated_user)
@@ -241,7 +249,7 @@ async def get_grading_status(
                 })
         question_difficulty = sorted(question_difficulty, key=lambda x: x["question_id"])
         
-        return GradingStatusResponse(
+        grading_status = GradingStatusResponse(
             exam_id=exam_id,
             exam_name=raw.get("exam_name", ""),
             total_score=total_score,
@@ -259,6 +267,7 @@ async def get_grading_status(
             top_students=top_students,
             question_difficulty=question_difficulty
         )
+        return create_data_response(grading_status)
     except HTTPException:
         raise
     except Exception as e:
@@ -266,7 +275,7 @@ async def get_grading_status(
         raise HTTPException(status_code=500, detail=f"获取阅卷情况统计失败: {str(e)}")
 
 
-@router.get("/students-by-score-range/{exam_id}", response_model=StudentsByScoreRangeResponse, summary="获取分数区间学生明细")
+@router.get("/students-by-score-range/{exam_id}", response_model=BaseResponse, summary="获取分数区间学生明细")
 async def get_students_by_score_range(
     exam_id: str,
     min_score: float,
@@ -281,123 +290,129 @@ async def get_students_by_score_range(
     from db import get_students_by_score_range
     try:
         result = get_students_by_score_range(exam_id, min_score, max_score, offset, limit)
-        return StudentsByScoreRangeResponse(**result)
+        score_range_response = StudentsByScoreRangeResponse(**result)
+        return create_data_response(score_range_response)
     except Exception as e:
         logger.error(f"获取分数区间学生明细失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取分数区间学生明细失败: {str(e)}") 
 
-@router.get("/quality-comparison/{exam_id}", response_model=QualityComparisonResponse, summary="获取质量对比数据")
+@router.post("/quality-comparison/{exam_id}", response_model=BaseResponse, summary="获取质量对比数据")
 async def get_quality_comparison(
     exam_id: str,
+    query: Optional[QualityComparisonQuery] = None,
     current_user: User = Depends(require_authenticated_user)
 ):
     """
-    获取指定试卷的质量对比数据
+    获取指定试卷的质量对比数据（支持筛选和分页）
 
     Args:
         exam_id: 试卷ID
+        query: 查询参数（筛选条件、分页等）
         current_user: 当前登录用户
 
     Returns:
         标准化的质量对比数据响应
     """
     logger.info(f"用户 {current_user.username} 请求试卷 {exam_id} 的质量对比数据")
+    
+    # 使用默认查询参数
+    if query is None:
+        query = QualityComparisonQuery()
+    
     try:
-        questions = list_questions_by_exam(exam_id)
+        # 构建筛选参数
+        filters = query.filters
+        comparison_type = filters.comparison_type if filters else None
+        compare_flags = filters.compare_flags if filters else None
+        question_ids = filters.question_ids if filters else None
+        secret_codes = filters.secret_codes if filters else None
         
-        #   动态计算阈值
-        total_threshold, item_thresholds = calculate_dynamic_thresholds(questions)
-        
-        #   获取原始数据
-        total_score_pairs = get_total_score_pairs(exam_id)
-        item_score_pairs = get_item_score_pairs(exam_id)
-
-        #   总分对比
-        total_comparison = []
-        anomaly_count_total = 0
-        for row in total_score_pairs:
-            manual = row.get("manual_score") or 0
-            ai = row.get("ai_score") or 0
-            diff = abs(manual - ai)
-            
-            # 判断异常情况：人工0分但AI有分
-            if manual == 0 and ai > 0:
-                flag = 3  # 异常
-                anomaly_count_total += 1
-            elif diff == 0:
-                flag = 1  # 一致
-            elif diff <= total_threshold:
-                flag = 2  # 阈值内
-            else:
-                flag = 0  # 不一致
-            total_comparison.append({
-                **row,
-                "compare_flag": flag
-            })
-
-        #   逐题对比
-        item_comparison = []
-        anomaly_count_item = 0
-        for row in item_score_pairs:
-            manual = row.get("manual_score") or 0
-            ai = row.get("ai_score") or 0
-            diff = abs(manual - ai)
-            
-            # 获取该题的阈值
-            question_id = int(row.get("question_id", 0))
-            item_threshold = item_thresholds.get(question_id, 1.0)  # 默认阈值
-            
-            # 判断异常情况：人工0分但AI有分
-            if manual == 0 and ai > 0:
-                flag = 3  # 异常
-                anomaly_count_item += 1
-            elif diff == 0:
-                flag = 1  # 一致
-            elif diff <= item_threshold:
-                flag = 2  # 阈值内
-            else:
-                flag = 0  # 不一致
-            item_comparison.append({
-                **row,
-                "compare_flag": flag
-            })
-
-        logger.info(f"质检对比统计: 总分异常={anomaly_count_total}, 逐题异常={anomaly_count_item}")
-
-        #   统计
-        all_flags = [r["compare_flag"] for r in total_comparison] + [r["compare_flag"] for r in item_comparison]
-        total_count = len(all_flags)
-        match_count = all_flags.count(1)
-        threshold_count = all_flags.count(2)
-        mismatch_count = all_flags.count(0)
-        anomaly_count = all_flags.count(3)
-        match_rate = match_count / total_count if total_count else 0.0
-        threshold_rate = threshold_count / total_count if total_count else 0.0
-        mismatch_rate = mismatch_count / total_count if total_count else 0.0
-        anomaly_rate = anomaly_count / total_count if total_count else 0.0
-        stats = {
-            "total_count": total_count,
-            "match_count": match_count,
-            "threshold_count": threshold_count,
-            "mismatch_count": mismatch_count,
-            "anomaly_count": anomaly_count,
-            "match_rate": match_rate,
-            "threshold_rate": threshold_rate,
-            "mismatch_rate": mismatch_rate,
-            "anomaly_rate": anomaly_rate,
+        # 分页查询路由专注于分页数据，不再处理全局统计
+        # 全局统计请使用专门的 /quality-comparison-global-stats/{exam_id} API
+        filtered_global_stats = {
+            "total_records": 0,  # 将由分页查询结果填充
+            "comparison_type_stats": {"total": {}, "item": {}},
+            "flag_stats": {},
+            "flag_rates": {}
         }
-
-        return QualityComparisonResponse(
-            total_comparison=total_comparison,
-            item_comparison=item_comparison,
-            stats=stats
+        
+        # 统一使用快速分页查询
+        from db.stats_repo import get_quality_comparison_data_fast
+        paged_data = get_quality_comparison_data_fast(
+            exam_id=exam_id,
+            comparison_type=comparison_type,
+            compare_flags=compare_flags,
+            question_ids=question_ids,
+            secret_codes=secret_codes,
+            page=query.page,
+            page_size=query.page_size,
+            order_by=query.order_by,
+            order_desc=query.order_desc
         )
+        
+        # 转换为响应格式
+        items = []
+        for item_data in paged_data["items"]:
+            items.append(QualityComparisonItem(
+                exam_id=item_data["exam_id"],
+                secret_code=item_data["secret_code"],
+                question_id=item_data["question_id"],
+                manual_score=item_data["manual_score"],
+                ai_score=item_data["ai_score"],
+                score_diff=item_data["score_diff"],
+                compare_flag=item_data["compare_flag"],
+                threshold=item_data["threshold"],
+                absent=item_data["absent"]
+            ))
+        
+        pagination = QualityComparisonPagination(**paged_data["pagination"])
+        global_stats = QualityComparisonStats(**filtered_global_stats)
+        
+        quality_comparison = QualityComparisonResponse(
+            items=items,
+            pagination=pagination,
+            global_stats=global_stats,
+            filters_applied=filters
+        )
+        
+        logger.info(f"成功获取试卷 {exam_id} 质量对比数据，页码={query.page}, 总记录数={pagination.total_records}")
+        return create_data_response(quality_comparison)
+        
     except Exception as e:
         logger.error(f"获取试卷 {exam_id} 质量对比数据失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取质量对比数据失败: {str(e)}")
 
+@router.get("/quality-comparison-global-stats/{exam_id}")
+async def get_quality_comparison_global_stats(
+    exam_id: str,
+    current_user: User = Depends(require_authenticated_user)
+) -> BaseResponse:
+    """
+    获取质量对比全局统计信息
+    专门用于获取全局统计，不包含分页数据，提高前端性能
+    """
+    try:
+        logger.info(f"获取试卷 {exam_id} 的质量对比全局统计")
+        
+        # 调用数据库层的全局统计函数（避免命名冲突）
+        from db.stats_repo import get_quality_comparison_global_stats as get_global_stats_db
+        global_stats_data = get_global_stats_db(exam_id)
+        
+        # 直接返回全局统计数据
+        response_data = {
+            "exam_id": exam_id,
+            "global_stats": global_stats_data,
+            "message": "全局统计获取成功"
+        }
+        
+        logger.info(f"成功获取试卷 {exam_id} 全局统计，总记录数={global_stats_data.get('total_records', 0)}")
+        return create_data_response(response_data)
+        
+    except Exception as e:
+        logger.error(f"获取质量对比全局统计失败: {e}")
+        raise HTTPException(status_code=500, detail=f"获取全局统计失败: {str(e)}")
 
-@router.post("/quality-comparison/{exam_id}/clear-mismatched", response_model=ClearMismatchedResponse, summary="清空不一致数据")
+@router.post("/quality-comparison/{exam_id}/clear-mismatched", response_model=BaseResponse, summary="清空不一致数据")
 async def clear_mismatched_data(
     exam_id: str,
     question_id: Optional[int] = None,
@@ -432,7 +447,7 @@ async def clear_mismatched_data(
             from db.misc_repo import clear_mismatched_results_for_quality_comparison
             affected_count = clear_mismatched_results_for_quality_comparison(exam_id, clear_recognition)
         
-        return ClearMismatchedResponse(
+        clear_mismatched = ClearMismatchedResponse(
             exam_id=exam_id,
             affected_count=affected_count,
             message=f"成功清空 {affected_count} 条不一致的记录",
@@ -442,7 +457,10 @@ async def clear_mismatched_data(
                 "clear_recognition": clear_recognition
             }
         )
+        return create_data_response(clear_mismatched)
         
     except Exception as e:
         logger.error(f"清空试卷 {exam_id} 不一致数据失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"清空不一致数据失败: {str(e)}")
+
+

@@ -17,14 +17,22 @@ from core.task_manager import task_manager
 from utils.image_utils import base64_to_bytes
 from schemas import OcrResult
 from db import upsert_ocr_result, get_unrecognized_images
-from backend.schemas import OCRResponse, OCRRequest, UpsertOcrRequest, BatchRecognitionRequest, TaskStartResponse
+from backend.schemas import (
+    OCRRequest, 
+    UpsertOcrRequest, 
+    BatchRecognitionRequest, 
+    BaseResponse,
+    create_data_response,
+    create_error_response_pydantic
+)
+from backend.error_codes import ErrorCodes
 
 router = APIRouter(
     prefix="/ocr",
     tags=["OCR识别"],
 )
 
-@router.post("/", response_model=OCRResponse, summary="单张图片 OCR 识别")
+@router.post("/", response_model=BaseResponse, summary="单张图片 OCR 识别")
 async def ocr_recognize(req: OCRRequest):
     """
     使用统一的OCRRequest模型处理OCR识别请求。
@@ -37,18 +45,78 @@ async def ocr_recognize(req: OCRRequest):
         img_bytes = base64_to_bytes(req.image_b64)
         image = Image.open(BytesIO(img_bytes))
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"无法解析图片: {exc}")
+        logger.error(f"无法解析图片: {exc}")
+        return create_error_response_pydantic(
+            ErrorCodes.OCR_IMAGE_INVALID,
+            f"无法解析图片: {exc}"
+        )
 
     internal_mode = "local" if req.mode == "remote" else req.mode
     text = perform_ocr(image, internal_mode, question_type=req.question_type)
     
     elapsed_time = time.time() - start_time
     logger.info(f"单次OCR识别完成，耗时: {elapsed_time:.2f}秒")
+    if not text:
+        logger.error(f"OCR识别失败")
+        return create_error_response_pydantic(
+            ErrorCodes.OCR_RECOGNIZE_FAILED,
+            f"OCR识别失败: {text}"
+        )
+    return create_data_response({"text": text})
+
+
+@router.get("/{exam_id}/{student_id}/{question_id}", response_model=BaseResponse, summary="通过ID识别单个题目图片")
+async def ocr_recognize_by_ids(exam_id: str, student_id: int, question_id: int):
+    """
+    根据考试、学生和题目ID，识别对应的答题卡图片。
+    该接口直接读取服务器端文件，无需上传图片。
+    """
+    start_time = time.time()
     
-    return OCRResponse(text=text)
+    # 1. 获取图片路径
+    from core.image_manager import ImageManager
+    image_path = ImageManager.assign_image_to_question(exam_id, student_id, question_id)
+    
+    if not image_path or not image_path.exists():
+        logger.error(f"无法找到图片: exam_id={exam_id}, student_id={student_id}, question_id={question_id}")
+        return create_error_response_pydantic(
+            ErrorCodes.IMAGE_NOT_FOUND,
+            "无法找到对应的图片文件"
+        )
+        
+    # 2. 读取图片并进行OCR
+    try:
+        image = Image.open(image_path)
+        # 默认使用本地模式进行识别，未来可作为参数传入
+        text = perform_ocr(image, "local")
+    except Exception as exc:
+        logger.error(f"OCR识别过程中发生错误: {exc}", exc_info=True)
+        return create_error_response_pydantic(
+            ErrorCodes.OCR_RECOGNIZE_FAILED,
+            f"OCR识别失败: {exc}"
+        )
+
+    if not text:
+        logger.error(f"OCR识别结果为空")
+        return create_error_response_pydantic(
+            ErrorCodes.OCR_RECOGNIZE_FAILED,
+            "OCR识别结果为空"
+        )
+        
+    # 构建图片URL
+    # 将物理路径替换为URL挂载路径
+    image_url = str(image_path).replace("/data/lzx", "/static", 1)
+    
+    elapsed_time = time.time() - start_time
+    logger.info(f"ID识别OCR完成，耗时: {elapsed_time:.2f}秒. 图片URL: {image_url}")
+    
+    return create_data_response({
+        "text": text,
+        "image_url": image_url
+    })
 
 
-@router.post("/batch", response_model=TaskStartResponse, summary="批量处理未识别数据")
+@router.post("/batch", response_model=BaseResponse, summary="批量处理未识别数据")
 async def batch_ocr_recognition(
     req: BatchRecognitionRequest,
     background_tasks: BackgroundTasks
@@ -67,11 +135,12 @@ async def batch_ocr_recognition(
     # 1. 获取未识别数据
     unrecognized_images = get_unrecognized_images(req.exam_id)
     if not unrecognized_images:
-        return TaskStartResponse(
-            task_id="",
-            status="no_data",
-            message="没有找到未识别的图片"
-        )
+        logger.error(f"没有找到未识别的图片")
+        return create_data_response({
+            "task_id": "",
+            "status": "no_data",
+            "message": "没有找到未识别的图片"
+        })
     
     # 2. 创建任务 - 立即创建，不等待数据计算
     task_id = task_manager.create_task(
@@ -98,23 +167,24 @@ async def batch_ocr_recognition(
     # 4. 立即返回，不等待后台任务启动
     logger.info(f"异步批量OCR任务已启动: task_id={task_id}")
     
-    return TaskStartResponse(
-        task_id=task_id,
-        status="started",
-        message="任务已启动，请通过task_id查询进度"
-    )
+    return create_data_response({
+        "task_id": task_id,
+        "status": "started",
+        "message": "任务已启动，请通过task_id查询进度"
+    })
 
 
-@router.get("/progress/{task_id}", summary="获取批量处理进度")
+@router.get("/progress/{task_id}", response_model=BaseResponse, summary="获取批量处理进度")
 async def get_batch_progress(task_id: str):
     """获取批量OCR处理的进度信息"""
     progress = task_manager.get_progress(task_id)
     if not progress:
-        raise HTTPException(status_code=404, detail="未找到该任务")
-    return progress
+        logger.error(f"未找到任务: {task_id}")
+        return create_error_response_pydantic(ErrorCodes.TASK_NOT_FOUND)
+    return create_data_response(progress)
 
 
-@router.put("/", response_model=OCRResponse, summary="保存OCR结果")
+@router.put("/", response_model=BaseResponse, summary="保存OCR结果")
 async def upsert_ocr_result_endpoint(req: UpsertOcrRequest):
     """
     接收OCR识别结果并写入数据库。
@@ -129,9 +199,12 @@ async def upsert_ocr_result_endpoint(req: UpsertOcrRequest):
     try:
         upsert_ocr_result(result)
     except Exception as exc:
-        router.logger.error("写入 OCR 结果失败: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"写入 OCR 结果失败: {exc}")
-    return OCRResponse(text=req.text)
+        logger.error("写入 OCR 结果失败: %s", exc, exc_info=True)
+        return create_error_response_pydantic(
+            ErrorCodes.OCR_SAVE_FAILED,
+            f"写入 OCR 结果失败: {exc}"
+        )
+    return create_data_response({"text": req.text})
 
 async def _process_ocr_batch_async(
     task_id: str,

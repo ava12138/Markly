@@ -14,11 +14,13 @@ __all__ = [
     "upsert_grade_result",
     "get_average_score_for_question",
     "get_result",
-    "get_result_for_student",
+    "get_results_by_student",
+    "get_results_by_question",
     "get_ungraded_results",
     "get_results_with_user_info",
     "get_student_completion_status",
     "get_manual_score_for_student_question",
+
 ]
 
 logger = logging.getLogger(__name__)
@@ -69,7 +71,7 @@ def get_result(exam_id: str, student_id: int, question_id: int) -> Optional[dict
     finally:
         db.close()
 
-def get_result_for_student(exam_id: str, student_id: int) -> Optional[list]:
+def get_results_by_student(exam_id: str, student_id: int) -> Optional[list]:
     """
     获取学生所有题目结果的完整信息列表。
     
@@ -109,6 +111,69 @@ def get_result_for_student(exam_id: str, student_id: int) -> Optional[list]:
         return None
     finally:
         db.close()
+
+def get_results_by_question(exam_id: str, question_id: int, page: int = 1, page_size: int = 50) -> (Optional[list], int):
+    """
+    分页获取单个题目的所有学生作答结果。
+    
+    Args:
+        exam_id: 考试ID
+        question_id: 题目ID
+        page: 页码 (从1开始)
+        page_size: 每页数量
+        
+    Returns:
+        一个元组，包含 (结果列表, 总记录数)
+    """
+    logger.debug(f"分页获取题目结果: E{exam_id}-Q{question_id}, Page{page}, Size{page_size}")
+    
+    offset = (page - 1) * page_size
+    
+    db = _get_db()
+    try:
+        # 首先获取总记录数 (增加JOIN确保数据一致性)
+        count_sql = """
+        SELECT COUNT(r.id) 
+        FROM results r
+        JOIN students s ON r.student_id = s.id AND r.exam_id = s.exam_id
+        WHERE r.exam_id = ? AND r.question_id = ?
+        """
+        total_records = db.conn.execute(count_sql, (exam_id, question_id)).fetchone()[0]
+        
+        if total_records == 0:
+            return None, 0
+
+        # 然后获取分页数据 (增加JOIN确保数据一致性)
+        sql = """
+        SELECT r.student_id, s.secret_code, r.recognized_text, r.score, r.grader_comment
+        FROM results r
+        JOIN students s ON r.student_id = s.id AND r.exam_id = s.exam_id
+        WHERE r.exam_id = ? AND r.question_id = ?
+        ORDER BY s.id
+        LIMIT ? OFFSET ?
+        """
+        rows = db.conn.execute(sql, (exam_id, question_id, page_size, offset)).fetchall()
+        
+        if rows:
+            results = [
+                {
+                    "student_id": row[0],
+                    "secret_code": row[1],
+                    "recognized_text": row[2],
+                    "score": row[3],
+                    "grader_comment": row[4],
+                }
+                for row in rows
+            ]
+            return results, total_records
+        return None, total_records
+
+    except Exception as e:
+        logger.error(f"分页获取题目结果失败: E{exam_id}-Q{question_id}, 错误: {e}", exc_info=True)
+        return None, 0
+    finally:
+        db.close()
+
 
 def get_results_with_user_info(exam_id: str, student_id: int = None) -> List[dict]:
     """

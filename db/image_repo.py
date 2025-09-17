@@ -21,6 +21,7 @@ __all__ = [
     "insert_image_record",
     "scan_and_insert_images",
     "get_unrecognized_images",
+    "batch_get_student_question_image",
 ]
 
 
@@ -117,6 +118,63 @@ def get_student_question_image(exam_id: str, secret_code: str, question_id: int)
             return str(img_root_path / img_path)
             
         return None
+    finally:
+        db.close()
+
+
+def batch_get_student_question_image(
+    exam_id: str, question_id: int, student_ids: List[int]
+) -> Dict[int, str]:
+    """
+    批量获取多个学生针对同一题目的图片路径。
+    使用单次数据库查询优化性能。
+
+    Args:
+        exam_id: 考试ID。
+        question_id: 题目ID。
+        student_ids: 学生ID列表。
+
+    Returns:
+        一个字典，映射 student_id 到图片的完整绝对路径。
+    """
+    if not student_ids:
+        return {}
+
+    db = _get_db()
+    # 创建参数占位符, e.g., (?, ?, ?)
+    placeholders = ",".join("?" for _ in student_ids)
+    query = f"""
+        SELECT
+            s.id,
+            e.img_root_path,
+            i.img_path
+        FROM
+            images AS i
+        JOIN
+            students AS s ON i.student_id = s.id
+        JOIN
+            exams AS e ON i.exam_id = e.exam_id
+        WHERE
+            i.exam_id = ? AND i.question_id = ? AND s.id IN ({placeholders})
+    """
+    params = [exam_id, question_id] + student_ids
+
+    try:
+        cursor = db.conn.cursor()
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+
+        path_map = {}
+        for row in rows:
+            student_id, img_root_path, img_path = row
+            if img_root_path and img_path:
+                full_path = str(Path(img_root_path) / img_path)
+                path_map[student_id] = full_path
+        
+        return path_map
+    except Exception as e:
+        logger.error(f"批量获取图片路径失败 (exam_id={exam_id}, q_id={question_id}): {e}", exc_info=True)
+        return {}
     finally:
         db.close()
 
