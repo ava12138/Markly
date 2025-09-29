@@ -416,6 +416,7 @@ class SingleResultResponse(BaseModel):
     grader_comment: Optional[str] = Field(None, description="评语")
     created_at: Optional[str] = Field(None, description="创建时间")
     updated_at: Optional[str] = Field(None, description="更新时间")
+    image_url: Optional[str] = Field(None, description="图片URL")
 
 
 class StudentResultsResponse(BaseModel):

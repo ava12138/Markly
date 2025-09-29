@@ -21,6 +21,7 @@ if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 from services.session_service import SessionManager
+from services.exam_service import ExamService
 from ui.comparison_components import ComparisonUIComponents as ComparisonUI
 from ui.dashboard_components import DashboardUIComponents as DashboardUI
 from ui.auth_components import AuthUIComponents as AuthUI
@@ -98,13 +99,25 @@ def display_main_content():
     # 显示统一的用户信息栏
     AuthUI.show_unified_user_info_bar()
     
+    # 主动获取试卷列表
+    if 'all_exams_list' not in st.session_state or not st.session_state['all_exams_list']:
+        try:
+            st.session_state['all_exams_list'] = ExamService.list_exams()
+        except Exception as e:
+            logger.error(f"获取试卷列表失败: {e}")
+            st.session_state['all_exams_list'] = []
+            st.error("获取试卷列表失败，请检查后端服务是否正常。")
+
+    exams_list = st.session_state.get('all_exams_list', [])
+    
     selected_exam_id = GlobalUIComponents.create_global_exam_selector(
+        exams=exams_list,
         label="选择要分析的试卷",
         key="comparison_global_exam_selector"
     )
     
     if not selected_exam_id:
-        st.warning("请先选择试卷")
+        st.warning("没有可用的试卷进行分析，请先在“试卷录入”页面上传。")
         return
     
     # 创建两个tab：质检对比和阅卷情况
@@ -128,11 +141,11 @@ def display_sidebar():
 def main():
     """主函数"""
     try:
-        # 显示侧边栏
-        display_sidebar()
-        
-        # 显示主要内容
+        # 首先显示主要内容，以确保 session state 被正确初始化
         display_main_content()
+        
+        # 然后显示侧边栏，它可能依赖于 main content 设置的状态
+        display_sidebar()
         
     except Exception as e:
         logger.error(f"质检对比页面显示错误: {e}", exc_info=True)
@@ -140,4 +153,4 @@ def main():
         st.info("请尝试刷新页面或联系系统管理员")
 
 if __name__ == "__main__":
-    main() 
+    main()

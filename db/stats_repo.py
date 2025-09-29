@@ -516,12 +516,12 @@ def get_quality_comparison_data_fast(
                 manual_score,
                 ai_score,
                 absent,
-                ABS(COALESCE(manual_score, 0) - COALESCE(ai_score, 0)) as score_diff,
+                ABS(manual_score - ai_score) as score_diff,
                 {total_threshold} as threshold,
                 CASE 
-                    WHEN COALESCE(manual_score, 0) = 0 AND COALESCE(ai_score, 0) > 0 THEN 3
-                    WHEN ABS(COALESCE(manual_score, 0) - COALESCE(ai_score, 0)) = 0 THEN 1
-                    WHEN ABS(COALESCE(manual_score, 0) - COALESCE(ai_score, 0)) <= {total_threshold} THEN 2
+                    WHEN manual_score = 0 AND ai_score > 0 THEN 3
+                    WHEN ABS(manual_score - ai_score) = 0 THEN 1
+                    WHEN ABS(manual_score - ai_score) <= {total_threshold} THEN 2
                     ELSE 0
                 END as compare_flag,
                 'total' as comparison_type
@@ -554,12 +554,12 @@ def get_quality_comparison_data_fast(
                 manual_score,
                 ai_score,
                 NULL as absent,
-                ABS(COALESCE(manual_score, 0) - COALESCE(ai_score, 0)) as score_diff,
+                ABS(manual_score - ai_score) as score_diff,
                 ({threshold_case_sql}) as threshold,
                 CASE 
-                    WHEN COALESCE(manual_score, 0) = 0 AND COALESCE(ai_score, 0) > 0 THEN 3
-                    WHEN ABS(COALESCE(manual_score, 0) - COALESCE(ai_score, 0)) = 0 THEN 1
-                    WHEN ABS(COALESCE(manual_score, 0) - COALESCE(ai_score, 0)) <= ({threshold_case_sql}) THEN 2
+                    WHEN manual_score = 0 AND ai_score > 0 THEN 3
+                    WHEN ABS(manual_score - ai_score) = 0 THEN 1
+                    WHEN ABS(manual_score - ai_score) <= ({threshold_case_sql}) THEN 2
                     ELSE 0
                 END as compare_flag,
                 'item' as comparison_type
@@ -579,6 +579,7 @@ def get_quality_comparison_data_fast(
                 FROM results r
                 LEFT JOIN students s ON r.exam_id = s.exam_id AND r.student_id = s.id
                 WHERE r.exam_id = ?
+                  -- 其余过滤在外层完成
             ) item_data
             """
             params.append(exam_id)
@@ -599,6 +600,8 @@ def get_quality_comparison_data_fast(
         
         # 构建筛选条件
         where_conditions = []
+        # 统一排除任意分数字段为NULL的记录（严格统计口径）
+        where_conditions.append("manual_score IS NOT NULL AND ai_score IS NOT NULL")
         
         if compare_flags:
             flag_placeholders = ",".join("?" for _ in compare_flags)
@@ -652,8 +655,8 @@ def get_quality_comparison_data_fast(
                 "exam_id": row[0],
                 "secret_code": row[1],
                 "question_id": row[2],
-                "manual_score": row[3] or 0.0,
-                "ai_score": row[4] or 0.0,
+                "manual_score": row[3],
+                "ai_score": row[4],
                 "absent": row[5],
                 "score_diff": row[6],
                 "threshold": row[7],
@@ -665,24 +668,34 @@ def get_quality_comparison_data_fast(
         if page == 1:
             # 第一页：使用简化的COUNT查询，避免复杂计算
             if comparison_type == "total":
-                # 总分计数：直接统计students表
+                # 总分计数：排除任一分数字段为NULL
                 simple_count_sql = """
                 SELECT COUNT(*) FROM (
                     SELECT ms.secret_code
                     FROM manual_students ms
                     LEFT JOIN students s ON ms.exam_id = s.exam_id AND ms.secret_code = s.secret_code
                     WHERE ms.exam_id = ?
+                      AND ms.total_score IS NOT NULL
+                      AND s.total_score IS NOT NULL
                 ) simple_data
                 """
                 count_params = [exam_id]
             elif comparison_type == "item":
-                # 逐题计数：直接统计results表
+                # 逐题计数：排除任一分数字段为NULL
                 simple_count_sql = """
                 SELECT COUNT(*) FROM (
                     SELECT r.exam_id, r.question_id, s.secret_code
                     FROM results r
                     LEFT JOIN students s ON r.exam_id = s.exam_id AND r.student_id = s.id
                     WHERE r.exam_id = ?
+                      AND r.score IS NOT NULL
+                      AND (
+                        SELECT SUM(ms.score) FROM manual_scores ms
+                        WHERE ms.exam_id = r.exam_id
+                          AND ms.secret_code = s.secret_code
+                          AND ms.score_type = 'single'
+                          AND ms.question_id LIKE CAST(r.question_id AS TEXT) || '%'
+                      ) IS NOT NULL
                 ) simple_data
                 """
                 count_params = [exam_id]
@@ -748,9 +761,9 @@ def get_quality_comparison_global_stats(exam_id: str) -> Dict[str, Any]:
         FROM (
             SELECT 
                 CASE 
-                    WHEN COALESCE(manual_score, 0) = 0 AND COALESCE(ai_score, 0) > 0 THEN 3
-                    WHEN ABS(COALESCE(manual_score, 0) - COALESCE(ai_score, 0)) = 0 THEN 1
-                    WHEN ABS(COALESCE(manual_score, 0) - COALESCE(ai_score, 0)) <= {total_threshold} THEN 2
+                    WHEN manual_score = 0 AND ai_score > 0 THEN 3
+                    WHEN ABS(manual_score - ai_score) = 0 THEN 1
+                    WHEN ABS(manual_score - ai_score) <= {total_threshold} THEN 2
                     ELSE 0
                 END as compare_flag
             FROM (
@@ -760,6 +773,8 @@ def get_quality_comparison_global_stats(exam_id: str) -> Dict[str, Any]:
                 FROM manual_students ms
                 LEFT JOIN students s ON ms.exam_id = s.exam_id AND ms.secret_code = s.secret_code
                 WHERE ms.exam_id = ?
+                  AND ms.total_score IS NOT NULL
+                  AND s.total_score IS NOT NULL
             )
         )
         """
@@ -782,9 +797,9 @@ def get_quality_comparison_global_stats(exam_id: str) -> Dict[str, Any]:
         FROM (
             SELECT 
                 CASE 
-                    WHEN COALESCE(manual_score, 0) = 0 AND COALESCE(ai_score, 0) > 0 THEN 3
-                    WHEN ABS(COALESCE(manual_score, 0) - COALESCE(ai_score, 0)) = 0 THEN 1
-                    WHEN ABS(COALESCE(manual_score, 0) - COALESCE(ai_score, 0)) <= ({threshold_case_sql}) THEN 2
+                    WHEN manual_score = 0 AND ai_score > 0 THEN 3
+                    WHEN ABS(manual_score - ai_score) = 0 THEN 1
+                    WHEN ABS(manual_score - ai_score) <= ({threshold_case_sql}) THEN 2
                     ELSE 0
                 END as compare_flag
             FROM (
@@ -801,6 +816,14 @@ def get_quality_comparison_global_stats(exam_id: str) -> Dict[str, Any]:
                 FROM results r
                 LEFT JOIN students s ON r.exam_id = s.exam_id AND r.student_id = s.id
                 WHERE r.exam_id = ?
+                  AND r.score IS NOT NULL
+                  AND (
+                    SELECT SUM(ms.score) FROM manual_scores ms
+                    WHERE ms.exam_id = r.exam_id
+                      AND ms.secret_code = s.secret_code
+                      AND ms.score_type = 'single'
+                      AND ms.question_id LIKE CAST(r.question_id AS TEXT) || '%'
+                  ) IS NOT NULL
             )
         )
         """

@@ -215,7 +215,7 @@ class APIClient:
     
     def get_single_result_by_ids(self, exam_id: str, student_id: int, question_id: int) -> Dict[str, Any]:
         """获取学生单个题目结果"""
-        return self.get(f"/results/{exam_id}/students/{student_id}/{question_id}")
+        return self.get(f"/results/{exam_id}/{student_id}/{question_id}")
     
     def get_results_by_students(self, exam_id: str, student_id: int) -> list:
         """获取学生所有题目的结果"""
@@ -313,17 +313,17 @@ class APIClient:
         clear_recognition: bool = False
     ) -> Dict[str, Any]:
         """清空质量对比中不一致的数据"""
-        params = {}
+        payload = {}
         if question_id is not None:
-            params["question_id"] = question_id
+            payload["question_id"] = question_id
         if compare_flag is not None:
-            params["compare_flag"] = compare_flag
+            payload["compare_flag"] = compare_flag
         if clear_recognition:
-            params["clear_recognition"] = clear_recognition
+            payload["clear_recognition"] = clear_recognition
             
         return self.post(
             f"/stats/quality-comparison/{exam_id}/clear-mismatched",
-            params=params
+            json=payload
         )
     
     def record_grade(
@@ -400,7 +400,7 @@ class APIClient:
             "is_original": is_original,
         }
         result = self.post("/images/assign-image", json=payload)
-        return result.get("path")
+        return result.get("url")
 
 
     def batch_ocr_recognition(

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from typing import Optional, Dict, Any
 
 from db import (
@@ -300,6 +300,10 @@ async def get_students_by_score_range(
 async def get_quality_comparison(
     exam_id: str,
     query: Optional[QualityComparisonQuery] = None,
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
+    order_by: Optional[str] = Query(None),
+    order_desc: Optional[bool] = Query(None),
     current_user: User = Depends(require_authenticated_user)
 ):
     """
@@ -320,6 +324,12 @@ async def get_quality_comparison(
         query = QualityComparisonQuery()
     
     try:
+        # URL 查询串覆盖 body 中的分页与排序参数（若提供）
+        effective_page = page if page is not None else query.page
+        effective_page_size = page_size if page_size is not None else query.page_size
+        effective_order_by = order_by if order_by is not None else query.order_by
+        effective_order_desc = order_desc if order_desc is not None else query.order_desc
+
         # 构建筛选参数
         filters = query.filters
         comparison_type = filters.comparison_type if filters else None
@@ -344,10 +354,10 @@ async def get_quality_comparison(
             compare_flags=compare_flags,
             question_ids=question_ids,
             secret_codes=secret_codes,
-            page=query.page,
-            page_size=query.page_size,
-            order_by=query.order_by,
-            order_desc=query.order_desc
+            page=effective_page,
+            page_size=effective_page_size,
+            order_by=effective_order_by,
+            order_desc=effective_order_desc
         )
         
         # 转换为响应格式
@@ -375,7 +385,7 @@ async def get_quality_comparison(
             filters_applied=filters
         )
         
-        logger.info(f"成功获取试卷 {exam_id} 质量对比数据，页码={query.page}, 总记录数={pagination.total_records}")
+        logger.info(f"成功获取试卷 {exam_id} 质量对比数据，页码={effective_page}, 总记录数={pagination.total_records}")
         return create_data_response(quality_comparison)
         
     except Exception as e:

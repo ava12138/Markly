@@ -88,54 +88,47 @@ def get_or_select_display_student(selected_paper: ExamPaper) -> Optional[Dict]:
             return selected_student
     return None
 
-def display_grading_page_with_tabs():
+def display_grading_page():
     """
-    使用Tabs分离两种阅卷模式的主页面渲染逻辑
+    按学生阅卷的主页面渲染逻辑
     """
+
     # --- 统一的侧边栏 ---
-    # 1. 先创建包含通用选项（模型、试卷）的侧边栏
     selected_paper, ocr_mode, grader_mode = GradingUI.create_sidebar_without_action()
     
-    # 2. 创建Tabs
-    tab_student, tab_question = st.tabs(["按学生阅卷", "按题目阅卷"])
+    if selected_paper:
+        GradingUI.display_sidebar_student_selector()
+    start_recognition = GradingUI.create_action_section_only(selected_paper)
 
-    with tab_student:
-        # 3. 在侧边栏动态添加“按学生”模式专属的组件
-        if selected_paper:
-            GradingUI.display_sidebar_student_selector()
-        start_recognition = GradingUI.create_action_section_only(selected_paper)
-
-        # 渲染主内容区域
-        if selected_paper:
-            display_student = get_or_select_display_student(selected_paper)
-            AuthUI.show_unified_user_info_bar()
-            if display_student:
-                GradingUI.display_student_and_paper_info(selected_paper, display_student)
-                if start_recognition:
-                    GradingUI.handle_batch_ocr(selected_paper, display_student, ocr_mode, auth_manager.get_current_user_id())
-                
-                sorted_questions = sorted(selected_paper.questions, key=lambda q: q.id)
-                for question in sorted_questions:
-                    GradingUI.display_question_ui(question, display_student, selected_paper, grader_mode, auth_manager.get_current_user_id())
-                    GradingUI.handle_single_question_operations(
-                        question, display_student, selected_paper, ocr_mode, grader_mode, auth_manager.get_current_user_id()
-                    )
-                
-                if GradingUI.check_and_display_batch_grading_button(selected_paper, display_student, sorted_questions):
-                    GradingUI.handle_batch_grading(selected_paper, display_student, grader_mode, auth_manager.get_current_user_id())
-            else:
-                st.info("请在左侧操作面板选择一份试卷以开始。")
-
-    with tab_question:
-        # “按题目阅卷”模式现在完全由一个函数在主区域处理
+    # 渲染主内容区域
+    if selected_paper:
+        display_student = get_or_select_display_student(selected_paper)
         AuthUI.show_unified_user_info_bar()
-        if selected_paper:
-            GradingUI.display_full_question_grading_view(
-                selected_paper, ocr_mode, grader_mode
-            )
+        if display_student:
+            GradingUI.display_student_and_paper_info(selected_paper, display_student)
+            if start_recognition:
+                GradingUI.handle_batch_ocr(selected_paper, display_student, ocr_mode, auth_manager.get_current_user_id())
+            
+            sorted_questions = sorted(selected_paper.questions, key=lambda q: q.id)
+
+            for question in sorted_questions:
+                GradingUI.display_student_grading_ui(
+                    question, 
+                    display_student, 
+                    selected_paper, 
+                    ocr_mode, 
+                    grader_mode, 
+                    auth_manager.get_current_user_id(),
+                    key_prefix="student_mode"
+                )
+            
+            if GradingUI.check_and_display_batch_grading_button(selected_paper, display_student, sorted_questions):
+                GradingUI.handle_batch_grading(selected_paper, display_student, grader_mode, auth_manager.get_current_user_id())
         else:
-            st.info("请在左侧选择一份试卷以开始。")
+            st.info("请在左侧操作面板选择一份试卷和一位学生以开始。")
+    else:
+        st.info("请在左侧操作面板选择一份试卷以开始。")
 
 
 # --- Main execution ---
-display_grading_page_with_tabs() 
+display_grading_page() 

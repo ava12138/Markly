@@ -16,8 +16,6 @@ from services import SessionManager, ExamService, RecognitionService, GradingSer
 from utils.text_utils import latex_formatter
 
 from .base_components import BaseUIComponents
-# 移除 AuthUIComponents 导入 (如果存在)
-# from .auth_components import AuthUIComponents as AuthUI
 
 logger = logging.getLogger(__name__)
 
@@ -163,14 +161,23 @@ class GradingUIComponents(BaseUIComponents):
     # 主区域（题目展示）
     # ------------------------------------------------------------------
     @staticmethod
-    def display_question_ui(question: Question, student: Dict, exam_paper: ExamPaper = None, grader_mode: str = None, user_id: int = None):
+    def display_student_grading_ui(
+        question: Question, 
+        student: Dict, 
+        exam_paper: ExamPaper = None, 
+        ocr_mode: str = None, # 新增 ocr_mode
+        grader_mode: str = None, 
+        user_id: int = None,
+        key_prefix: str = ""
+    ):
         """单道题目的完整展示（图片 + OCR + 答案 + 阅卷结果），布局已与新模式统一"""
         # --- 优化：在组件顶部统一获取数据 ---
         try:
             SessionManager.get_and_cache_single_result(
                 exam_id=exam_paper.id,
                 student_id=student['id'],
-                question_id=question.id
+                question_id=question.id,
+                key_prefix=key_prefix
             )
         except Exception as e:
             st.error(f"为题目 {question.id} 加载数据时出错: {e}")
@@ -187,10 +194,10 @@ class GradingUIComponents(BaseUIComponents):
         col_img, col_ocr, col_preview = st.columns([1, 1, 1])
         with col_img:
             with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
-                GradingUIComponents._display_question_images(question, student)
+                GradingUIComponents._display_question_images(question, student, image_url=st.session_state.get(f"img_url_{student['id']}_{question.id}"))
         with col_ocr:
             with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
-                edited_text = GradingUIComponents._display_ocr_results(question, student)
+                edited_text = GradingUIComponents._display_ocr_results(question, student, key_prefix=key_prefix)
         with col_preview:
             with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
                 GradingUIComponents._display_content_preview(edited_text)
@@ -200,73 +207,127 @@ class GradingUIComponents(BaseUIComponents):
         with col_answer:
             GradingUIComponents._display_standard_answer(question)
         with col_grade:
-            GradingUIComponents._display_grading_result(question, student, exam_paper, grader_mode, user_id)
+            GradingUIComponents._display_grading_result(question, student, exam_paper, grader_mode, user_id, key_prefix=key_prefix)
         
         # --- 统一的页脚（含操作按钮和AI评语详情） ---
-        GradingUIComponents._display_question_footer_with_actions(question, student)
+        GradingUIComponents._display_question_footer_with_actions(
+            question, student, exam_paper, ocr_mode, grader_mode, user_id, key_prefix=key_prefix
+        )
 
+    @staticmethod
+    def display_question_grading_ui(
+        selected_paper: ExamPaper,
+        ocr_mode: str,
+        grader_mode: str,
+        key_prefix: str = ""
+    ):
+        """
+        渲染“按题目阅卷”模式的完整主视图，包括题目选择器和内容区。（由Page层调用）
+        """
+        # --- 1. 在主内容区创建题目选择器 ---
+        selected_question = GradingUIComponents._create_main_area_question_selector(selected_paper)
+
+        # --- 2. 如果有选中的题目，则显示内容 ---
+        if selected_question:
+            GradingUIComponents.display_question_grading_content(
+                selected_paper, selected_question, ocr_mode, grader_mode, key_prefix=key_prefix
+            )
+        else:
+            st.info("请在上方选择一个题目开始阅卷。")
+
+    @staticmethod
+    def display_question_grading_content(
+        selected_paper: ExamPaper, 
+        selected_question: Question, 
+        ocr_mode: str, 
+        grader_mode: str,
+        key_prefix: str = ""
+    ):
+        """渲染“按题目阅卷”的主内容区域"""
+        # 1. 当题目切换时，加载新数据
+        GradingUIComponents._load_data_for_selected_question(selected_paper.id, selected_question.id)
+
+        # 2. 获取当前要显示的答卷数据
+        answers_data = st.session_state.grading_by_question_mode.get("answers_data", [])
+        if not answers_data:
+            st.warning("当前题目没有需要批阅的答卷。")
+            return
+            
+        current_index = st.session_state.grading_by_question_mode.get("current_answer_index", 0)
+        current_answer = answers_data[current_index]
+        
+        temp_student_obj = {
+            "id": current_answer["student_id"],
+            "secret_code": current_answer["secret_code"]
+        }
+        # UI渲染：直接渲染所有组件
+        GradingUIComponents._display_question_header_for_grading_mode(
+            selected_question,
+            current_answer
+        )
+        GradingUIComponents._display_navigation_controls()
+        
+        # --- 优化：统一获取并缓存数据 ---
+        try:
+            SessionManager.get_and_cache_single_result(
+                exam_id=selected_paper.id,
+                student_id=temp_student_obj['id'],
+                question_id=selected_question.id,
+                key_prefix=key_prefix
+            )
+        except Exception as e:
+            st.error(f"为题目 {selected_question.id} 加载数据时出错: {e}")
+
+        GradingUIComponents.display_grading_area_for_question_mode(
+            selected_question, 
+            temp_student_obj, 
+            selected_paper,
+            ocr_mode, # 新增
+            grader_mode, 
+            AuthManager.get_current_user_id(),
+            current_answer["image_url"],
+            key_prefix=key_prefix
+        )
+        pass
+
+    @staticmethod
+    def display_grading_area_for_question_mode(
+        question: Question, 
+        student: Dict, 
+        selected_paper: ExamPaper,
+        ocr_mode: str, # 新增
+        grader_mode: str, 
+        user_id: int,
+        image_url: str,
+        key_prefix: str = ""
+    ):
+        """一个精简版的display_question_ui，只包含阅卷所需的核心组件"""
+        col_img, col_ocr, col_preview = st.columns([1, 1, 1])
+        with col_img:
+            with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
+                # 调用被改造后的图片显示函数，传入image_url
+                GradingUIComponents._display_question_images(question, student, image_url=image_url)
+        with col_ocr:
+            with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
+                edited_text = GradingUIComponents._display_ocr_results(question, student, key_prefix=key_prefix)
+        with col_preview:
+            with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
+                GradingUIComponents._display_content_preview(edited_text)
+
+        # --- 统一的答案与评分区 ---
+        col_answer, col_grade = st.columns([1, 1])
+        with col_answer:
+            GradingUIComponents._display_standard_answer(question)
+        with col_grade:
+            GradingUIComponents._display_grading_result(question, student, selected_paper, grader_mode, user_id, key_prefix=key_prefix) # 修正
+
+        # --- 统一的页脚 ---
+        GradingUIComponents._display_question_footer_with_actions(
+            question, student, selected_paper, ocr_mode, grader_mode, user_id, key_prefix=key_prefix
+        )
     # ------------------------------------------------------------------
     # 题目相关交互
     # ------------------------------------------------------------------
-    @staticmethod
-    def handle_single_question_operations(
-        question: Question,
-        student: Dict,
-        exam_paper: ExamPaper,
-        ocr_mode: str,
-        grader_mode: str,
-        user_id: int = None
-    ) -> Tuple[Optional[str], Optional[Question]]:
-        """
-        检测单题识别/阅卷按钮点击，并直接调用Service层方法。
-        """
-        op = None
-        if st.session_state.get(f"single_ocr_request_{question.id}"):
-            st.session_state[f"single_ocr_request_{question.id}"] = False
-            with st.spinner(f"正在识别题目 {question.id}..."):
-                # --- 升级：使用新的按ID识别的服务 ---
-                try:
-                    # 注意：新的服务层方法现在叫 recognize_student_question_by_ids
-                    # 它直接处理API调用和结果保存
-                    result_data = RecognitionService.recognize_student_question_by_ids(
-                        exam_id=exam_paper.id, 
-                        student_id=student['id'], 
-                        question_id=question.id
-                    )
-                    
-                    # 新接口不自动保存，我们需要手动调用保存
-                    text = result_data.get("text")
-                    if text is not None:
-                        RecognitionService.save_ocr_result(
-                            exam_id=exam_paper.id,
-                            student_id=student['id'],
-                            question_id=question.id,
-                            text=text,
-                            user_id=user_id
-                        )
-                        # 更新会话状态
-                        SessionManager.set_ocr_text(student['id'], question.id, text)
-                        st.success(f"题目 {question.id} 识别完成！")
-                        st.rerun()
-                    else:
-                        st.error(f"题目 {question.id} 识别失败，未返回文本。")
-                
-                except Exception as e:
-                    st.error(f"题目 {question.id} 识别时发生错误: {e}")
-            op = "single_ocr"
-            
-        if st.session_state.get(f"single_grade_request_{question.id}"):
-            st.session_state[f"single_grade_request_{question.id}"] = False
-            with st.spinner(f"正在阅卷题目 {question.id}..."):
-                grade_item = GradingService.perform_grade_for_student_question(exam_paper, student, question, grader_mode, user_id)
-                if grade_item is not None:
-                    st.success(f"题目 {question.id} 阅卷完成！得分: {grade_item['score']}/{question.score}")
-                    st.rerun()
-                else:
-                    st.error(f"题目 {question.id} 阅卷失败！")
-            op = "single_grade"
-        return op, question if op else (None, None)
-
     @staticmethod
     def handle_batch_ocr(exam_paper: ExamPaper, student: Dict, ocr_mode: str, user_id: int = None):
         """批量识别当前学生所有题目"""
@@ -284,8 +345,21 @@ class GradingUIComponents(BaseUIComponents):
     def handle_batch_grading(exam_paper: ExamPaper, student: Dict, grader_mode: str, user_id: int = None):
         """批量阅卷当前学生所有题目"""
         with st.spinner("正在批量阅卷当前学生所有题目..."):
-            results = GradingService.perform_grade_for_student_all_questions(exam_paper, student, grader_mode, user_id)
+            # 1. 构造所有题目的答案字典
+            answers_map = {
+                q.id: SessionManager.get_ocr_text(student['id'], q.id, key_prefix="student_mode")
+                for q in exam_paper.questions
+            }
+            # 2. 调用已优化的批量阅卷服务
+            results = GradingService.perform_batch_grade_for_student(
+                exam_paper, student, answers_map, grader_mode, user_id
+            )
+            # 3. 批量清理缓存
+            for q_id in results.keys():
+                SessionManager.clear_single_result_from_cache(student['id'], q_id, key_prefix="student_mode")
+
             st.success("批量阅卷完成！")
+            st.rerun() # Rerun to show all new scores at once
         return results
 
     # ------------------------------------------------------------------
@@ -402,37 +476,74 @@ class GradingUIComponents(BaseUIComponents):
     # ------------------------------------------------------------------
     # 内部工具函数（图片 / OCR / 预览 / 标准答案 / 阅卷结果）
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _handle_ocr_button_click(student_id: int, question_id: int, exam_paper: ExamPaper, ocr_mode: str, user_id: int, key_prefix: str):
+        """“识别”按钮的 on_click 回调函数。"""
+        with st.spinner(f"正在识别题目 {question_id}..."):
+            try:
+                result_data = RecognitionService.recognize_student_question_by_ids(
+                    exam_id=exam_paper.id, student_id=student_id, question_id=question_id
+                )
+                text = result_data.get("text")
+                if text is not None:
+                    RecognitionService.save_ocr_result(
+                        exam_id=exam_paper.id, student_id=student_id, question_id=question_id, text=text, user_id=user_id
+                    )
+                    SessionManager.set_ocr_text(student_id, question_id, text, key_prefix)
+                    st.toast(f"题目 {question_id} 识别完成！")
+                else:
+                    st.error(f"题目 {question_id} 识别失败，未返回文本。")
+            except Exception as e:
+                st.error(f"题目 {question_id} 识别时发生错误: {e}")
+
+    @staticmethod
+    def _handle_grade_button_click(student_id: int, question_id: int, exam_paper: ExamPaper, grader_mode: str, user_id: int, key_prefix: str):
+        """“阅卷”按钮的 on_click 回调函数。"""
+        with st.spinner(f"正在阅卷题目 {question_id}..."):
+            answer_text = SessionManager.get_ocr_text(student_id, question_id, key_prefix)
+            student = {"id": student_id} # 简化student对象，服务层只需要id
+            question = next((q for q in exam_paper.questions if q.id == question_id), None)
+            
+            if not question:
+                st.error(f"未找到题目 {question_id} 的信息。")
+                return
+
+            grade_item = GradingService.perform_grade_for_student_question(
+                exam_paper, student, question, grader_mode, answer_text, user_id
+            )
+            if grade_item is not None:
+                SessionManager.set_score(student_id, question_id, grade_item['score'], key_prefix)
+                SessionManager.set_comment(student_id, question_id, grade_item.get('grader_comment', ''), key_prefix)
+                st.toast(f"题目 {question_id} 阅卷完成！得分: {grade_item['score']}/{question.score}")
+            else:
+                st.error(f"题目 {question_id} 阅卷失败！")
+
     @staticmethod
     def _display_original_image(student: Dict):
         """显示原图片（填空题裁切前图片）"""
-        from pathlib import Path
-        
         # 使用expander包装原图片展示
         with st.expander("📷 查看原图片（填空题裁切前）", expanded=False):
-            # 从会话中获取原图片路径（使用包含学生ID的唯一键）
-            original_image_path_str = st.session_state.get(f"original_image_path_{student['id']}", None)
+            # 从会话中获取原图片URL（使用包含学生ID的唯一键）
+            original_image_url = st.session_state.get(f"original_image_url_{student['id']}", None)
 
             # 如果没有，则调用API获取
-            if not original_image_path_str:
+            if not original_image_url:
                 try:
-                    original_image_path_str = ResultService.assign_image(
+                    original_image_url = ResultService.assign_image(
                         exam_id=st.session_state.selected_exam_id,
                         student_id=student['id'],
                         question_id=1,  # 使用题号1作为占位符，实际会被忽略
                         is_original=True
                     )
-                    st.session_state[f"original_image_path_{student['id']}"] = original_image_path_str
+                    st.session_state[f"original_image_url_{student['id']}"] = original_image_url
                 except Exception as e:
                     st.error(f"加载原图片失败: {e}")
                     return
                 
-            if original_image_path_str:
+            if original_image_url:
                 try:
-                    img_path = Path(original_image_path_str)
-                    if img_path.is_file():
-                        st.image(str(img_path), use_container_width=True, caption="原图片（填空题裁切前）")
-                    else:
-                        st.warning(f"原图片路径无效或不是文件: {original_image_path_str}")
+                    st.image(original_image_url, use_container_width=True, caption="原图片（填空题裁切前）")
                 except Exception as e:
                     st.error(f"加载原图片失败: {e}")
             else:
@@ -441,14 +552,11 @@ class GradingUIComponents(BaseUIComponents):
     @staticmethod
     def _display_question_images(question: Question, student: Dict, image_url: Optional[str] = None):
         """显示指定题目的所有图片。优先使用传入的image_url。"""
-        from pathlib import Path
-        from services.api_client import api_client
         st.write("答题卡图片：")
         
         # 优先使用传入的 image_url (新模式)
         if image_url:
-            full_image_url = api_client.api_base + image_url
-            st.image(full_image_url, use_container_width=True)
+            st.image(image_url, use_container_width=True)
             return
 
         # --- 回退到旧模式的逻辑 ---
@@ -458,62 +566,57 @@ class GradingUIComponents(BaseUIComponents):
         # 如果没有，则调用API获取
         if not image_path_str:
             try:
-                image_path_str = ResultService.assign_image(
+                image_url = ResultService.assign_image(
                     exam_id=st.session_state.selected_exam_id,
                     student_id=student['id'],
                     question_id=question.id
                 )
-                st.session_state[f"current_image_path_{student['id']}_{question.id}"] = image_path_str
+                st.session_state[f"current_image_url_{student['id']}_{question.id}"] = image_url
+                st.image(image_url, use_container_width=True)   
             except Exception as e:
                 st.error(f"加载图片失败: {e}")
                 return
-            
-        if image_path_str:
-            try:
-                img_path = Path(image_path_str)
-                if img_path.is_file():
-                    st.image(str(img_path), use_container_width=True)
-                else:
-                    st.warning(f"图片路径无效或不是文件: {image_path_str}")
-            except Exception as e:
-                st.error(f"加载图片失败: {e}")
         else:
             st.info("该题目没有关联的图片。")
 
     @staticmethod
-    def _display_ocr_results(question: Question, student: Dict) -> str:
-        """显示并允许编辑OCR识别结果，数据已由上层组件预加载到会话中。"""
-        session_key = SessionManager.get_editable_ocr_text_key(student['id'], question.id)
+    def _display_ocr_results(question: Question, student: Dict, key_prefix: str = "") -> str:
+        """显示可编辑的OCR结果文本区域 (已重构为使用单一状态键，解决StreamlitAPIException)。"""
+        # 1. 统一使用一个主状态键
+        session_key = SessionManager.get_editable_ocr_text_key(student["id"], question.id, key_prefix)
         pristine_key = f"pristine_{session_key}"
-        widget_key = f"ocr_textarea_{student['id']}_{question.id}"
 
-        # 简化：不再需要从数据库获取初始值，因为 get_and_cache_single_result 已经处理
+        # 2. 确保主数据状态和它的"原始"副本存在
+        # (这通常由 get_and_cache_single_result 提前完成)
         if session_key not in st.session_state:
-            # 提供一个默认值以防万一
+            # Fallback initialization, although get_and_cache_single_result should prevent this
             st.session_state[session_key] = ""
-            st.session_state[pristine_key] = ""
+        if pristine_key not in st.session_state:
+            st.session_state[pristine_key] = st.session_state[session_key]
 
-        # 渲染前同步控件状态
-        st.session_state[widget_key] = st.session_state.get(session_key, "")
-
+        # 3. 渲染文本区域，直接绑定到主状态键
+        # Streamlit 会自动从 st.session_state[session_key] 读取初始值
+        # 并在用户输入时自动更新 st.session_state[session_key]
         st.text_area(
             "识别结果（可编辑）",
-            key=widget_key,
-            height=st.session_state.ui_config.ocr_result_height,
+            key=session_key,  # Directly bind to the main data key
+            height=st.session_state.ui_config.ocr_result_height - 50,
             on_change=GradingUIComponents._handle_ocr_text_change,
-            args=(student['id'], question.id)
+            args=(student["id"], question.id, key_prefix)
         )
-        return st.session_state.get(widget_key, "")
+
+        # 4. 之前的所有手动同步代码都已不再需要，此处的逻辑已由Streamlit自动处理
+
+        # 5. 函数返回当前状态的值
+        return st.session_state.get(session_key, "")
 
     @staticmethod
-    def _handle_ocr_text_change(student_id: int, question_id: int):
-        """当OCR文本框内容改变时调用的回调函数。"""
-        session_key = SessionManager.get_editable_ocr_text_key(student_id, question_id)
+    def _handle_ocr_text_change(student_id: int, question_id: int, key_prefix: str):
+        """当OCR文本框内容改变时调用的回调函数（已适配key_prefix）。"""
+        session_key = SessionManager.get_editable_ocr_text_key(student_id, question_id, key_prefix)
         pristine_key = f"pristine_{session_key}"
-        widget_key = f"ocr_textarea_{student_id}_{question_id}"
 
-        # 用 widget_key 获取最新内容
-        current_text = st.session_state.get(widget_key, "")
+        current_text = st.session_state.get(session_key, "")
         original_text = st.session_state.get(pristine_key, "")
 
         if current_text != original_text:
@@ -527,20 +630,19 @@ class GradingUIComponents(BaseUIComponents):
                     text=current_text,
                     user_id=user_id,
                 )
-                # 同步 session 和 pristine 状态
                 st.session_state[pristine_key] = current_text
-                st.session_state[session_key] = current_text
                 st.toast(f"题目 {question_id} 的修改已保存！")
-                logger.info(f"OCR文本已通过on_change保存: 学生{student_id}, 题目{question_id}")
+                logger.info(f"OCR文本已通过on_change保存: S={student_id}, Q={question_id}, Prefix={key_prefix}")
             except Exception as e:
                 logger.error(f"通过 on_change 保存OCR文本失败: {e}", exc_info=True)
                 st.error(f"保存失败: {e}")
 
     @staticmethod
-    def _display_content_preview(edited_text: str):
+    def _display_content_preview(text: str):
+        """显示格式化后的内容预览。"""
         st.markdown("**内容预览**")
-        if edited_text and edited_text.strip():
-            st.markdown(edited_text)
+        if text and text.strip():
+            st.markdown(text)
         else:
             st.info("暂无内容")
 
@@ -561,7 +663,9 @@ class GradingUIComponents(BaseUIComponents):
                 st.caption("**解析:** 未提供")
 
     @staticmethod
-    def _display_grading_result(question: Question, student: Dict, exam_paper: ExamPaper, grader_mode: str, user_id: int = None):
+    def _display_grading_result(
+        question: Question, student: Dict, exam_paper: ExamPaper, grader_mode: str, user_id: int = None, key_prefix: str = ""
+    ):
         """
         显示单题的阅卷结果 - 支持对比和编辑。
         数据已由上层组件预加载到会话中。
@@ -571,7 +675,7 @@ class GradingUIComponents(BaseUIComponents):
         # 简化：不再需要从数据库获取AI评分数据，因为 get_and_cache_single_result 已经处理
         
         # 人工评阅分数是静态的，只在首次加载时获取一次
-        manual_score_key = SessionManager.get_manual_score_key(student["id"], question.id)
+        manual_score_key = SessionManager.get_manual_score_key(student["id"], question.id, key_prefix)
         if manual_score_key not in st.session_state:
             try:
                 secret_code = SessionManager.get_student_code(student['id'])
@@ -583,9 +687,9 @@ class GradingUIComponents(BaseUIComponents):
             except Exception as e:
                 logger.error(f"获取学生 {student['id']} 题目 {question.id} 人工分数失败: {e}")
         
-        ai_score = SessionManager.get_score(student["id"], question.id)
-        comment = st.session_state.get(SessionManager.get_comment_key(student["id"], question.id))
-        manual_score = SessionManager.get_manual_score(student["id"], question.id)
+        ai_score = SessionManager.get_score(student["id"], question.id, key_prefix)
+        comment = st.session_state.get(SessionManager.get_comment_key(student["id"], question.id, key_prefix))
+        manual_score = SessionManager.get_manual_score(student["id"], question.id, key_prefix)
         with st.container(border=True, height=200):
             col1, col2, col3 = st.columns([1, 1, 1])
             with col1:
@@ -596,13 +700,13 @@ class GradingUIComponents(BaseUIComponents):
                 if ai_score is not None:
                     # 添加足够的空间让按钮对齐到底部
                     st.html('<div style="height: 10px;"></div>')
-                    if st.button("编辑AI分数", key=f"edit_ai_score_{student['id']}_{question.id}"):
-                        st.session_state[f"show_edit_ai_score_{student['id']}_{question.id}"] = True
+                    if st.button("编辑AI分数", key=f"{key_prefix}_edit_ai_score_{student['id']}_{question.id}"):
+                        st.session_state[f"{key_prefix}_show_edit_ai_score_{student['id']}_{question.id}"] = True
             
             # 编辑弹窗
-            if st.session_state.get(f"show_edit_ai_score_{student['id']}_{question.id}", False):
+            if st.session_state.get(f"{key_prefix}_show_edit_ai_score_{student['id']}_{question.id}", False):
                 st.markdown("---")
-                edit_score_key = f"edit_score_{student['id']}_{question.id}"
+                edit_score_key = f"{key_prefix}_edit_score_{student['id']}_{question.id}"
                 new_score = st.number_input(
                     "修改AI分数",
                     min_value=0.0,
@@ -614,51 +718,27 @@ class GradingUIComponents(BaseUIComponents):
                 )
                 col_save, col_cancel = st.columns([1, 1])
                 with col_save:
-                    if st.button("保存", key=f"save_ai_score_{student['id']}_{question.id}"):
+                    if st.button("保存", key=f"{key_prefix}_save_ai_score_{student['id']}_{question.id}"):
                         try:
                             GradingService.update_ai_score(
                                 exam_paper.id, student['id'], question.id, new_score, user_id, comment=comment
                             )
-                            SessionManager.set_score(student['id'], question.id, new_score)
-                            st.session_state[f"show_edit_ai_score_{student['id']}_{question.id}"] = False
-                            st.success(f"AI分数已更新为: {new_score}")
+                            # SessionManager.set_score(student['id'], question.id, new_score, key_prefix=key_prefix)
+                            SessionManager.clear_single_result_from_cache(student['id'], question.id, key_prefix=key_prefix)
+                            st.session_state[f"{key_prefix}_show_edit_ai_score_{student['id']}_{question.id}"] = False
+                            st.toast(f"AI分数已更新为: {new_score}") # 改为toast
                             st.rerun()
                         except Exception as e:
                             st.error(f"更新分数失败: {e}")
                 with col_cancel:
-                    if st.button("取消", key=f"cancel_ai_score_{student['id']}_{question.id}"):
-                        st.session_state[f"show_edit_ai_score_{student['id']}_{question.id}"] = False
+                    if st.button("取消", key=f"{key_prefix}_cancel_ai_score_{student['id']}_{question.id}"):
+                        st.session_state[f"{key_prefix}_show_edit_ai_score_{student['id']}_{question.id}"] = False
                         st.rerun()
             
             if comment:
                 st.info(f"**AI评阅:** {comment}")
             else:
                 st.info("无AI评语")
-
-
-    # ------------------------------------------------------------------
-    # 按题目阅卷新模式 (重构后)
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def display_full_question_grading_view(
-        selected_paper: ExamPaper,
-        ocr_mode: str,
-        grader_mode: str
-    ):
-        """
-        渲染“按题目阅卷”模式的完整主视图，包括题目选择器和内容区。
-        """
-        # --- 1. 在主内容区创建题目选择器 ---
-        selected_question = GradingUIComponents._create_main_area_question_selector(selected_paper)
-
-        # --- 2. 如果有选中的题目，则显示内容 ---
-        if selected_question:
-            GradingUIComponents.display_question_grading_content(
-                selected_paper, selected_question, ocr_mode, grader_mode
-            )
-        else:
-            st.info("请在上方选择一个题目开始阅卷。")
 
     @staticmethod
     def _create_main_area_question_selector(selected_paper: ExamPaper) -> Optional[Question]:
@@ -700,62 +780,6 @@ class GradingUIComponents(BaseUIComponents):
         return next((q for q in questions if q.id == selected_question_id), None)
         
     @staticmethod
-    def display_question_grading_content(
-        selected_paper: ExamPaper, 
-        selected_question: Question, 
-        ocr_mode: str, 
-        grader_mode: str
-    ):
-        """渲染“按题目阅卷”的主内容区域（由Page层调用）"""
-        # 1. 当题目切换时，加载新数据
-        GradingUIComponents._load_data_for_selected_question(selected_paper.id, selected_question.id)
-
-        # 2. 获取当前要显示的答卷数据
-        answers_data = st.session_state.grading_by_question_mode.get("answers_data", [])
-        if not answers_data:
-            st.warning("当前题目没有需要批阅的答卷。")
-            return
-            
-        current_index = st.session_state.grading_by_question_mode.get("current_answer_index", 0)
-        current_answer = answers_data[current_index]
-
-        # 3. 渲染主界面
-        GradingUIComponents._display_question_header_for_grading_mode(
-            selected_question,
-            current_answer
-        )
-        GradingUIComponents._display_navigation_controls()
-
-        # 4. 复用现有的UI组件来展示内容和处理操作
-        temp_student_obj = {
-            "id": current_answer["student_id"],
-            "secret_code": current_answer["secret_code"]
-        }
-        
-        # --- 优化：统一获取并缓存数据 ---
-        try:
-            SessionManager.get_and_cache_single_result(
-                exam_id=selected_paper.id,
-                student_id=temp_student_obj['id'],
-                question_id=selected_question.id
-            )
-        except Exception as e:
-            st.error(f"为题目 {selected_question.id} 加载数据时出错: {e}")
-
-        GradingUIComponents.display_grading_area_for_question_mode(
-            selected_question, 
-            temp_student_obj, 
-            selected_paper, 
-            grader_mode, 
-            AuthManager.get_current_user_id(),
-            current_answer["image_url"]
-        )
-        
-        GradingUIComponents.handle_single_question_operations(
-            selected_question, temp_student_obj, selected_paper, ocr_mode, grader_mode, AuthManager.get_current_user_id()
-        )
-
-    @staticmethod
     def _display_question_header_for_grading_mode(question: Question, current_answer: Dict):
         """
         为“按题目阅卷”模式显示题目头部信息（含分数）和完整内容。
@@ -769,7 +793,7 @@ class GradingUIComponents(BaseUIComponents):
         st.info(f"当前正在批阅学生: **{current_answer['secret_code']}**")
 
     # ------------------------------------------------------------------
-    # 按题目阅卷的私有辅助函数 (保持不变)
+    # 按题目阅卷的私有辅助函数
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -873,45 +897,15 @@ class GradingUIComponents(BaseUIComponents):
         st.rerun()
 
     @staticmethod
-    def _display_question_grading_header(question: Question):
-        """在按题阅卷模式下，显示题目信息和学生密号"""
-        # 此函数现在被 _display_question_grading_header_with_actions 替代
-        pass
-
-    @staticmethod
-    def display_grading_area_for_question_mode(
+    def _display_question_footer_with_actions(
         question: Question, 
         student: Dict, 
-        exam_paper: ExamPaper, 
-        grader_mode: str, 
+        exam_paper: ExamPaper,
+        ocr_mode: str,
+        grader_mode: str,
         user_id: int,
-        image_url: str
+        key_prefix: str = ""
     ):
-        """一个精简版的display_question_ui，只包含阅卷所需的核心组件"""
-        col_img, col_ocr, col_preview = st.columns([1, 1, 1])
-        with col_img:
-            with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
-                # 调用被改造后的图片显示函数，传入image_url
-                GradingUIComponents._display_question_images(question, student, image_url=image_url)
-        with col_ocr:
-            with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
-                edited_text = GradingUIComponents._display_ocr_results(question, student)
-        with col_preview:
-            with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
-                GradingUIComponents._display_content_preview(edited_text)
-
-        # --- 统一的答案与评分区 ---
-        col_answer, col_grade = st.columns([1, 1])
-        with col_answer:
-            GradingUIComponents._display_standard_answer(question)
-        with col_grade:
-            GradingUIComponents._display_grading_result(question, student, exam_paper, grader_mode, user_id)
-
-        # --- 统一的页脚 ---
-        GradingUIComponents._display_question_footer_with_actions(question, student)
-
-    @staticmethod
-    def _display_question_footer_with_actions(question: Question, student: Dict):
         """
         一个可复用的函数，用于在两个模式下显示包含操作按钮和AI评语详情的页脚。
         这确保了布局和对齐的一致性。
@@ -920,26 +914,30 @@ class GradingUIComponents(BaseUIComponents):
         col_actions, col_expander = st.columns([1, 1])
 
         with col_actions:
-            # 使用内嵌的列来创建按钮，并用一个空的div来辅助垂直对齐
-            st.html('<div style="height: 100%; display: flex; align-items: flex-end;">')
+            # 使用内嵌的列来创建按钮
             col_ocr_btn, col_grade_btn = st.columns(2)
             with col_ocr_btn:
-                # 使用唯一的key，避免在不同模式下冲突
-                if st.button("识别", key=f"footer_ocr_{student['id']}_{question.id}", use_container_width=True):
-                    st.session_state[f"single_ocr_request_{question.id}"] = True
+                st.button(
+                    "识别", 
+                    key=f"{key_prefix}_footer_ocr_{student['id']}_{question.id}", 
+                    use_container_width=True,
+                    on_click=GradingUIComponents._handle_ocr_button_click,
+                    args=(student['id'], question.id, exam_paper, ocr_mode, user_id, key_prefix)
+                )
             with col_grade_btn:
-                if st.button("阅卷", key=f"footer_grade_{student['id']}_{question.id}", use_container_width=True):
-                    st.session_state[f"single_grade_request_{question.id}"] = True
-            st.html('</div>')
-        
+                st.button(
+                    "阅卷", 
+                    key=f"{key_prefix}_footer_grade_{student['id']}_{question.id}", 
+                    use_container_width=True,
+                    on_click=GradingUIComponents._handle_grade_button_click,
+                    args=(student['id'], question.id, exam_paper, grader_mode, user_id, key_prefix)
+                )
+            
         with col_expander:
-            comment = st.session_state.get(SessionManager.get_comment_key(student["id"], question.id))
+            comment = st.session_state.get(SessionManager.get_comment_key(student["id"], question.id, key_prefix))
             if comment:
-                # 同样使用markdown div来辅助对齐
-                st.html('<div style="height: 100%; display: flex; align-items: flex-end;">')
                 with st.expander("🔎 放大查看AI评阅详情", expanded=False):
                     st.info(f"**AI评阅:** {comment}")
-                st.html('</div>')
             else:
-                # 如果没有评语，也占据空间以保证对齐
-                st.write("")
+                # 留白以对齐
+                pass

@@ -79,6 +79,29 @@ class ComparisonUIComponents:
             
             # 清理选项
             st.markdown("### 🗑️ 清理选项")
+            
+            # 添加独立的筛选控件，避免session_state传递问题
+            st.markdown("#### 筛选条件")
+            
+            # 题号筛选
+            current_exam_id = st.session_state.get('current_exam_id')
+            question_options = ComparisonUIComponents._get_question_options_for_exam(current_exam_id)
+            
+            sidebar_question_filter = st.selectbox(
+                "题号筛选",
+                options=question_options,
+                key="sidebar_question_filter",
+                help="选择要清理的题号，选择'全部'将清理所有题目"
+            )
+                       
+            # 比对结果筛选
+            sidebar_flag_filter = st.selectbox(
+                "比对结果筛选",
+                options=["全部", "不一致", "一致", "阈值内", "异常"],
+                key="sidebar_flag_filter",
+                help="选择要清理的比对结果类型"
+            )
+            
             clear_recognition = st.checkbox(
                 "同时清除识别内容", 
                 key="clear_recognition_option", 
@@ -93,19 +116,14 @@ class ComparisonUIComponents:
                     # 从session state获取当前选中的试卷
                     current_exam_id = st.session_state.get('current_exam_id')
                     if current_exam_id:
-                        # 获取当前的筛选条件
-                        question_id = st.session_state.get('question_id_filter')
-                        if question_id and question_id != "全部":
-                            question_id = int(question_id)
-                        else:
-                            question_id = None
+                        # 使用侧边栏独立的筛选条件，避免session_state传递问题
+                        # 解析筛选条件
+                        question_id, compare_flag = ComparisonUIComponents._parse_filter_conditions(
+                            sidebar_question_filter, sidebar_flag_filter
+                        )
                         
-                        # 获取逐题筛选的比对结果
-                        item_flag_filter = st.session_state.get('item_flag_filter')
-                        compare_flag = None
-                        if item_flag_filter and item_flag_filter != "全部":
-                            flag_map = {"一致": 1, "阈值内": 2, "不一致": 0, "异常": 3}
-                            compare_flag = flag_map.get(item_flag_filter)
+                        # 添加调试日志，帮助排查问题
+                        logger.info(f"清理不一致数据 - 试卷ID: {current_exam_id}, 题号筛选: {sidebar_question_filter} -> {question_id}, 比对结果筛选: {sidebar_flag_filter} -> {compare_flag}, 清除识别内容: {clear_recognition}")
                         
                         ComparisonUIComponents.clear_mismatched_data(
                             current_exam_id, question_id, compare_flag, clear_recognition
@@ -155,27 +173,33 @@ class ComparisonUIComponents:
         """  
         st.markdown("## 阅卷一致性质量对比")
 
-        # 如果没有传入试卷ID，使用全局选择器
+        # 如果没有传入试卷ID，则需要自己处理
         if selected_exam_id is None:
             from ui.global_components import GlobalUIComponents
+            # 检查 session 中是否有试卷列表，没有则获取
+            if 'all_exams_list' not in st.session_state or not st.session_state['all_exams_list']:
+                try:
+                    st.session_state['all_exams_list'] = ExamService.list_exams()
+                except Exception as e:
+                    logger.error(f"在质检对比组件中获取试卷列表失败: {e}")
+                    st.session_state['all_exams_list'] = []
+            
+            exams_list = st.session_state.get('all_exams_list', [])
+
             selected_exam_id = GlobalUIComponents.create_global_exam_selector(
+                exams=exams_list,
                 label="选择试卷",
                 key="comparison_exam_selector"
             )
             if not selected_exam_id:
-                st.warning("请先选择试卷")
+                st.warning("没有可用的试卷进行分析，请先在“试卷录入”页面上传。")
                 return
         
         # 保存当前选中的试卷ID到session state
         st.session_state['current_exam_id'] = selected_exam_id
 
-        # 专门获取全局统计（标准大厂架构）
-        try:
-            global_response = ComparisonService.get_comparison_global_stats(selected_exam_id)
-            cached_global_stats = global_response.get("global_stats", {})
-        except Exception as e:
-            st.error(f"获取全局统计失败: {e}")
-            cached_global_stats = {}
+        # 专门获取全局统计（标准大厂架构）- 使用缓存版本
+        cached_global_stats = ComparisonUIComponents._get_cached_global_stats(selected_exam_id)
 
         # 总分比较区域
         st.markdown("### 📊 总分比较（人工 vs 智慧阅卷）")
@@ -414,7 +438,7 @@ class ComparisonUIComponents:
         st.divider()
         
         # 逐题比较区域（详细数据和筛选）
-        st.markdown("### 📋 逐题比较详情（可筛选）")
+        st.markdown("### 📋 逐题比较详情")
         
         # 获取可用题号列表（从试卷信息中直接获取，避免不必要的API调用）
         try:
@@ -620,3 +644,101 @@ class ComparisonUIComponents:
             st.dataframe(styled_item, use_container_width=True, hide_index=True)
         else:
             st.info("没有符合条件的逐题对比数据")
+
+    @staticmethod
+    def _get_question_options_for_exam(exam_id: str) -> List[str]:
+        """
+        获取指定试卷的题号选项列表
+        
+        Args:
+            exam_id: 试卷ID
+            
+        Returns:
+            题号选项列表，包含"全部"选项
+        """
+        if not exam_id:
+            return ["全部"]
+            
+        # 使用缓存键避免重复API调用
+        cache_key = f"question_options_{exam_id}"
+        if cache_key in st.session_state:
+            return st.session_state[cache_key]
+        
+        try:
+            exam_paper = ExamService.get_exam_paper(exam_id)
+            questions = exam_paper.get("questions", [])
+            
+            if not questions:
+                question_options = ["全部"]
+            else:
+                # 提取题号并排序，处理可能的None值
+                question_ids = []
+                for q in questions:
+                    qid = q.get("question_id") or q.get("id")
+                    if qid is not None:
+                        question_ids.append(qid)
+                
+                if question_ids:
+                    sorted_ids = sorted(question_ids)
+                    question_options = ["全部"] + [str(qid) for qid in sorted_ids]
+                else:
+                    question_options = ["全部"]
+            
+            # 缓存结果
+            st.session_state[cache_key] = question_options
+            return question_options
+            
+        except Exception as e:
+            logger.warning(f"获取试卷 {exam_id} 的题号列表失败: {e}")
+            # 返回默认选项，不阻断用户操作
+            return ["全部"]
+
+    @staticmethod
+    def _parse_filter_conditions(sidebar_question_filter: str, sidebar_flag_filter: str) -> tuple:
+        """
+        解析筛选条件，返回题号ID和比对标志
+        
+        Args:
+            sidebar_question_filter: 侧边栏题号筛选值
+            sidebar_flag_filter: 侧边栏比对结果筛选值
+            
+        Returns:
+            tuple: (question_id, compare_flag)
+        """
+        # 解析题号筛选条件
+        question_id = None
+        if sidebar_question_filter and sidebar_question_filter != "全部":
+            try:
+                question_id = int(sidebar_question_filter)
+            except (ValueError, TypeError):
+                logger.warning(f"无效的题号筛选值: {sidebar_question_filter}")
+                question_id = None
+        
+        # 解析比对结果筛选条件
+        compare_flag = None
+        if sidebar_flag_filter and sidebar_flag_filter != "全部":
+            flag_map = {"一致": 1, "阈值内": 2, "不一致": 0, "异常": 3}
+            compare_flag = flag_map.get(sidebar_flag_filter)
+            if compare_flag is None:
+                logger.warning(f"无效的比对结果筛选值: {sidebar_flag_filter}")
+        
+        return question_id, compare_flag
+
+    @staticmethod
+    @st.cache_data(ttl=300, show_spinner=False)  # 缓存5分钟，避免频繁查询数据库
+    def _get_cached_global_stats(exam_id: str) -> dict:
+        """
+        获取带缓存的全局统计信息
+        
+        Args:
+            exam_id: 试卷ID
+            
+        Returns:
+            dict: 全局统计信息字典
+        """
+        try:
+            global_response = ComparisonService.get_comparison_global_stats(exam_id)
+            return global_response.get("global_stats", {})
+        except Exception as e:
+            logger.error(f"获取全局统计失败: {e}")
+            return {}

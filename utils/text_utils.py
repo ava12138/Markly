@@ -92,6 +92,10 @@ def _is_pure_math_expression(text: str) -> bool:
     if any(indicator in text for indicator in math_indicators):
         return True
     
+    # 检查是否包含函数样式 f(x)
+    if re.search(r'[a-zA-Z]\([^)]*\)', text):
+        return True
+
     # 如果包含上下标但不是文字段落，也可能是数学表达式
     if ('^' in text or '_' in text) and len(text.split()) <= 5:
         return True
@@ -412,9 +416,15 @@ def clean_recognition_text_for_matching(text: str, question_id: int) -> str:
     # 如果包含等号，保留完整等式，不进行数字提取
     if '=' in cleaned:
         # 优先保留完整的一条等式，避免被截断为 y=0 等不完整表达
-        eqs = re.findall(r'([^,，;；\n]*=[^,，;；\n]*)', cleaned)
+        # 这个正则表达式会忽略括号内的逗号
+        eqs = re.findall(r'[^,，;；\n]*\([^)]*\)[^,，;；\n]*=[^,，;；\n]*|[^,，;；\n]*=[^,，;；\n]*', cleaned)
         if eqs:
             cleaned = eqs[-1].strip()
+            # 移除等式前的常见引导词
+            cleaned = re.sub(r'^(则|所以|即|得|故|为)\s*', '', cleaned)
+            # 再次移除首尾的$符号
+            if cleaned.startswith('$') and cleaned.endswith('$'):
+                cleaned = cleaned[1:-1]
         else:
             # 次优先匹配：仅提取位于行首或明确分隔符后的变量等式，且不允许其前面紧跟 + 或 -
             var_eqs = re.findall(r'(?:(?<=^)|(?<=[,，;；\s]))(?!\s*[+\-])([a-zA-Z]\s*=\s*[^,，;；\n]*)', cleaned)
@@ -426,29 +436,31 @@ def clean_recognition_text_for_matching(text: str, question_id: int) -> str:
                 if last_eq_pos != -1:
                     cleaned = cleaned[max(0, last_eq_pos-20):].strip()
     else:
-        # 优先提取最后一个数字作为最终答案
-        match = re.search(r'(-?\s*\d+(?:\.\d+)?)(?=\s*[^\d]*$)', cleaned)
-        if match:
-            cleaned = match.group(1).replace(' ', '')  # 清理空格
-        else:
-            # 尝试计算表达式
-            expr_match = re.search(r'(\d+)\s*-\s*(\d+)', cleaned)
-            if expr_match:
-                num1, num2 = expr_match.groups()
-                result = int(num1) - int(num2)
-                cleaned = str(result)
+        # 如果是纯数学表达式（如LaTeX），则不进行“最后一个数字”的提取
+        if not _is_pure_math_expression(cleaned):
+            # 优先提取最后一个数字作为最终答案
+            match = re.search(r'(-?\s*\d+(?:\.\d+)?)(?=\s*[^\d]*$)', cleaned)
+            if match:
+                cleaned = match.group(1).replace(' ', '')  # 清理空格
             else:
-                # 没有数字，继续用原有逻辑
-                eqs = re.findall(r'(\$[^$]*=[^$]*\$|[^$。；;，,\n]*=[^$。；;，,\n]*)', cleaned)
-                for eq in reversed(eqs):
-                    if 'x' in eq and 'y' in eq:
-                        cleaned = re.sub(r'\$', '', eq).strip('.,;:，。；： ')
-                        break
+                # 尝试计算表达式
+                expr_match = re.search(r'(\d+)\s*-\s*(\d+)', cleaned)
+                if expr_match:
+                    num1, num2 = expr_match.groups()
+                    result = int(num1) - int(num2)
+                    cleaned = str(result)
                 else:
-                    # 没有xy方程，继续用原有逻辑
-                    match = re.search(r'([a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?|-?\d+(?:\.\d+)?)(?=[^\d]*$)', cleaned)
-                    if match:
-                        cleaned = match.group(1)
+                    # 没有数字，继续用原有逻辑
+                    eqs = re.findall(r'(\$[^$]*=[^$]*\$|[^$。；;，,\n]*=[^$。；;，,\n]*)', cleaned)
+                    for eq in reversed(eqs):
+                        if 'x' in eq and 'y' in eq:
+                            cleaned = re.sub(r'\$', '', eq).strip('.,;:，。；： ')
+                            break
+                    else:
+                        # 没有xy方程，继续用原有逻辑
+                        match = re.search(r'([a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?|-?\d+(?:\.\d+)?)(?=[^\d]*$)', cleaned)
+                        if match:
+                            cleaned = match.group(1)
     return cleaned
 
 def strip_leading_question_number(text: str) -> str:

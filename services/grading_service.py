@@ -2,7 +2,7 @@
 负责批量评分相关的业务逻辑处理，与UI层解耦
 """
 from __future__ import annotations
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 import logging
 from services.api_client import api_client
 import math
@@ -136,17 +136,18 @@ class GradingService:
         }
 
     @staticmethod
-    def perform_grade_for_student_question(exam_paper, student, question, grader_mode, user_id=None):
+    def perform_grade_for_student_question(
+        exam_paper, student, question, grader_mode, answer_text, user_id=None
+    ):
         """
-        对指定学生的指定题目进行AI阅卷，底层调用 perform_grade。
+        对指定学生的指定题目进行AI阅卷，现在直接接收答案文本。
         返回评分结果。
         """
         try:
-            # 获取答案文本
-            from services.session_service import SessionManager
-            answer_text = SessionManager.get_ocr_text(student['id'], question.id)
             if not answer_text or not answer_text.strip():
+                logger.warning(f"学生 {student['id']} 题目 {question.id} 的答案文本为空，跳过阅卷。")
                 return None
+            
             # perform_grade 实际为 api_client.grade
             grade_items = api_client.grade(
                 exam_id=exam_paper.id,
@@ -154,6 +155,7 @@ class GradingService:
                 mode=grader_mode
             )
             grade_item = grade_items[0] if grade_items else None
+            
             if grade_item:
                 api_client.record_grade(
                     exam_id=exam_paper.id,
@@ -165,12 +167,9 @@ class GradingService:
                 )
                 api_client.update_student_total_score(exam_paper.id, student['id'])
                 
-                SessionManager.set_score(student['id'], question.id, grade_item["score"])
-                SessionManager.set_comment(student['id'], question.id, grade_item["grader_comment"])
-                
             return grade_item
         except Exception as e:
-            logger.error(f"AI阅卷失败: 学生{student['id']} 题目{question.id}: {e}")
+            logger.error(f"AI阅卷失败: 学生{student['id']} 题目{question.id}: {e}", exc_info=True)
             return None
 
     @staticmethod
@@ -206,13 +205,46 @@ class GradingService:
             raise
 
     @staticmethod
-    def perform_grade_for_student_all_questions(exam_paper, student, grader_mode, user_id=None):
+    def perform_batch_grade_for_student(exam_paper, student, answers_map: Dict[int, str], grader_mode, user_id=None):
         """
-        对指定学生的所有题目进行AI阅卷，底层循环调用 perform_grade。
+        对指定学生的所有题目进行批量AI阅卷（单次API调用）。
         返回每题的评分结果字典。
         """
         results = {}
-        for question in exam_paper.questions:
-            grade_item = GradingService.perform_grade_for_student_question(exam_paper, student, question, grader_mode, user_id)
-            results[question.id] = grade_item
-        return results
+        try:
+            answers_to_grade = [
+                {"question_id": q_id, "answer_text": text}
+                for q_id, text in answers_map.items()
+                if text and text.strip()
+            ]
+
+            if not answers_to_grade:
+                logger.warning(f"学生 {student['id']} 没有需要批量阅卷的答案。")
+                return {}
+
+            grade_items = api_client.grade(
+                exam_id=exam_paper.id,
+                answers=answers_to_grade,
+                mode=grader_mode
+            )
+
+            for item in grade_items:
+                question_id = item['question_id']
+                api_client.record_grade(
+                    exam_id=exam_paper.id,
+                    student_id=student['id'],
+                    question_id=question_id,
+                    score=item["score"],
+                    grader_comment=item.get("grader_comment"),
+                    user_id=user_id
+                )
+                results[question_id] = item
+
+            if grade_items:
+                api_client.update_student_total_score(exam_paper.id, student['id'])
+            
+            return results
+            
+        except Exception as e:
+            logger.error(f"学生 {student['id']} 的批量AI阅卷失败: {e}", exc_info=True)
+            return {}

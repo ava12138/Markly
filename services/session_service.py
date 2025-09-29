@@ -283,14 +283,16 @@ class SessionManager:
 
 
     @staticmethod
-    def get_and_cache_single_result(exam_id: str, student_id: int, question_id: int) -> Dict[str, Any]:
+    def get_and_cache_single_result(
+        exam_id: str, student_id: int, question_id: int, key_prefix: str = ""
+    ) -> Dict[str, Any]:
         """
         获取单个结果，优先从会话缓存中读取，否则通过API获取并存入缓存。
         这是一个核心的优化，避免对同一个结果的重复API调用。
         """
-        text_key = SessionManager.get_editable_ocr_text_key(student_id, question_id)
-        score_key = SessionManager.get_score_key(student_id, question_id)
-        comment_key = SessionManager.get_comment_key(student_id, question_id)
+        text_key = SessionManager.get_editable_ocr_text_key(student_id, question_id, key_prefix)
+        score_key = SessionManager.get_score_key(student_id, question_id, key_prefix)
+        comment_key = SessionManager.get_comment_key(student_id, question_id, key_prefix)
         
         # 检查是否所有相关数据都已在缓存中
         if (text_key in st.session_state and 
@@ -315,6 +317,7 @@ class SessionManager:
             st.session_state[f"pristine_{text_key}"] = text
             st.session_state[score_key] = result.get("score")
             st.session_state[comment_key] = result.get("grader_comment")
+            st.session_state[f"img_url_{student_id}_{question_id}"] = result.get("img_url")
             
             return result
         except Exception as e:
@@ -480,24 +483,28 @@ class SessionManager:
             del st.session_state[service_key] 
 
     @staticmethod
-    def get_editable_ocr_text_key(student_id: int, question_id: int) -> str:
+    def get_editable_ocr_text_key(student_id: int, question_id: int, key_prefix: str = "") -> str:
         """获取用于存储可编辑OCR文本的session_state键。"""
-        return f"ocr_text_{student_id}_{question_id}"
+        base_key = f"ocr_text_{student_id}_{question_id}"
+        return f"{key_prefix}_{base_key}" if key_prefix else base_key
 
     @staticmethod
-    def get_score_key(student_id: int, question_id: int) -> str:
+    def get_score_key(student_id: int, question_id: int, key_prefix: str = "") -> str:
         """获取用于存储学生题目得分的session_state键。"""
-        return f"score_input_{student_id}_{question_id}"
+        base_key = f"score_input_{student_id}_{question_id}"
+        return f"{key_prefix}_{base_key}" if key_prefix else base_key
 
     @staticmethod
-    def get_comment_key(student_id: int, question_id: int) -> str:
+    def get_comment_key(student_id: int, question_id: int, key_prefix: str = "") -> str:
         """获取用于存储学生题目评分评论的session_state键。"""
-        return f"comment_input_{student_id}_{question_id}"
+        base_key = f"comment_input_{student_id}_{question_id}"
+        return f"{key_prefix}_{base_key}" if key_prefix else base_key
 
     @staticmethod
-    def get_manual_score_key(student_id: int, question_id: int) -> str:
+    def get_manual_score_key(student_id: int, question_id: int, key_prefix: str = "") -> str:
         """获取用于存储学生题目人工分数的session_state键。"""
-        return f"manual_score_{student_id}_{question_id}"
+        base_key = f"manual_score_{student_id}_{question_id}"
+        return f"{key_prefix}_{base_key}" if key_prefix else base_key
 
     @staticmethod
     def load_student_results_to_state(exam_id: str, student_id: int):
@@ -593,39 +600,39 @@ class SessionManager:
         st.session_state["selected_exam_id"] = exam_id
 
     @staticmethod
-    def get_score(student_id: int, question_id: int) -> Optional[float]:
+    def get_score(student_id: int, question_id: int, key_prefix: str = "") -> Optional[float]:
         """获取指定学生某题的AI分数。"""
-        return st.session_state.get(SessionManager.get_score_key(student_id, question_id))
+        return st.session_state.get(SessionManager.get_score_key(student_id, question_id, key_prefix))
 
     @staticmethod
-    def set_score(student_id: int, question_id: int, score: float):
+    def set_score(student_id: int, question_id: int, score: float, key_prefix: str = ""):
         """设置指定学生某题的AI分数。"""
-        st.session_state[SessionManager.get_score_key(student_id, question_id)] = score
+        st.session_state[SessionManager.get_score_key(student_id, question_id, key_prefix)] = score
 
     @staticmethod
-    def get_manual_score(student_id: int, question_id: int) -> Optional[float]:
+    def get_manual_score(student_id: int, question_id: int, key_prefix: str = "") -> Optional[float]:
         """获取指定学生某题的人工分数。"""
-        return st.session_state.get(SessionManager.get_manual_score_key(student_id, question_id))
+        return st.session_state.get(SessionManager.get_manual_score_key(student_id, question_id, key_prefix))
 
     @staticmethod
-    def set_manual_score(student_id: int, question_id: int, score: float):
+    def set_manual_score(student_id: int, question_id: int, score: float, key_prefix: str = ""):
         """设置指定学生某题的人工分数。"""
-        st.session_state[SessionManager.get_manual_score_key(student_id, question_id)] = score
+        st.session_state[SessionManager.get_manual_score_key(student_id, question_id, key_prefix)] = score
 
     @staticmethod
-    def get_ocr_text(student_id: int, question_id: int) -> Optional[str]:
+    def get_ocr_text(student_id: int, question_id: int, key_prefix: str = "") -> Optional[str]:
         """获取指定学生某题的OCR文本。"""
-        return st.session_state.get(SessionManager.get_editable_ocr_text_key(student_id, question_id))
+        return st.session_state.get(SessionManager.get_editable_ocr_text_key(student_id, question_id, key_prefix))
 
     @staticmethod
-    def set_ocr_text(student_id: int, question_id: int, text: str):
+    def set_ocr_text(student_id: int, question_id: int, text: str, key_prefix: str = ""):
         """设置指定学生某题的OCR文本。"""
-        st.session_state[SessionManager.get_editable_ocr_text_key(student_id, question_id)] = text
+        st.session_state[SessionManager.get_editable_ocr_text_key(student_id, question_id, key_prefix)] = text
 
     @staticmethod
-    def set_comment(student_id: int, question_id: int, comment: str):
+    def set_comment(student_id: int, question_id: int, comment: str, key_prefix: str = ""):
         """设置指定学生某题的AI评语。"""
-        st.session_state[SessionManager.get_comment_key(student_id, question_id)] = comment
+        st.session_state[SessionManager.get_comment_key(student_id, question_id, key_prefix)] = comment
 
     @staticmethod
     def get_current_exam_id() -> Optional[str]:
@@ -633,6 +640,18 @@ class SessionManager:
         return st.session_state.get("selected_exam_id")
     
     @staticmethod
-    def get_ocr_text_for_student_question(student_id: int, question_id: int) -> Optional[str]:
+    def get_ocr_text_for_student_question(student_id: int, question_id: int, key_prefix: str = "") -> Optional[str]:
         """获取指定学生某题的OCR文本。"""
-        return st.session_state.get(SessionManager.get_editable_ocr_text_key(student_id, question_id))
+        return st.session_state.get(SessionManager.get_editable_ocr_text_key(student_id, question_id, key_prefix))
+
+    @staticmethod
+    def clear_single_result_from_cache(student_id: int, question_id: int, key_prefix: str = ""):
+        """从会话缓存中清除单条结果（文本、分数、评语），以便下次强制重新加载。"""
+        text_key = SessionManager.get_editable_ocr_text_key(student_id, question_id, key_prefix)
+        score_key = SessionManager.get_score_key(student_id, question_id, key_prefix)
+        comment_key = SessionManager.get_comment_key(student_id, question_id, key_prefix)
+        
+        for key in [text_key, f"pristine_{text_key}", score_key, comment_key]:
+            if key in st.session_state:
+                del st.session_state[key]
+        logger.info(f"已清除缓存: S={student_id}, Q={question_id}, Prefix={key_prefix}")

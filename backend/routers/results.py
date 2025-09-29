@@ -39,65 +39,6 @@ router = APIRouter(
 )
 
 # ===== API 端点 =====
-
-@router.get("/{exam_id}/students/{student_id}/{question_id}", response_model=BaseResponse, summary="获取学生单个题目结果")
-async def get_single_result_by_ids(exam_id: str, student_id: int, question_id: int):
-    """
-    获取学生单个题目的识别与评分结果
-    
-    Args:
-        exam_id: 考试ID
-        student_id: 学生ID
-        question_id: 题目ID
-    """
-    result = get_result(exam_id, student_id, question_id)
-    if not result:
-        logger.error(f"未找到OCR结果: exam_id={exam_id}, student_id={student_id}, question_id={question_id}")
-        return create_error_response_pydantic(ErrorCodes.OCR_NOT_FOUND)
-    
-    single_result = SingleResultResponse(
-        exam_id=exam_id,
-        student_id=student_id,
-        question_id=question_id,
-        recognized_text=result.get("recognized_text"),
-        score=result.get("score"),
-        grader_comment=result.get("grader_comment"),
-        created_at=result.get("created_at"),
-        updated_at=result.get("updated_at")
-    )
-    return create_data_response(single_result)
-
-@router.get("/{exam_id}/students/{student_id}", response_model=BaseResponse, summary="获取学生所有题目结果")
-async def get_results_by_student_endpoint(exam_id: str, student_id: int):
-    """
-    获取学生所有题目的识别与评分结果
-    
-    Args:
-        exam_id: 考试ID
-        student_id: 学生ID
-    """
-    result = get_results_by_student(exam_id, student_id)
-    if not result:
-        logger.error(f"未找到学生OCR结果: exam_id={exam_id}, student_id={student_id}")
-        return create_error_response_pydantic(ErrorCodes.OCR_NOT_FOUND)
-    
-    # 为每个结果添加图片URL
-    for item in result:
-        question_id = item.get("question_id")
-        if question_id:
-            image_path = ImageManager.assign_image_to_question(exam_id, student_id, question_id)
-            if image_path and image_path.exists():
-                item["image_url"] = str(image_path).replace("/data/lzx", "/static", 1)
-            else:
-                item["image_url"] = None
-
-    student_results = StudentResultsResponse(
-        exam_id=exam_id,
-        student_id=student_id,
-        results=result
-    )
-    return create_data_response(student_results)
-
 @router.get("/{exam_id}/questions/{question_id}", response_model=BaseResponse, summary="分页获取单个题目的所有学生作答")
 async def get_results_by_question_endpoint(
     exam_id: str, 
@@ -109,6 +50,7 @@ async def get_results_by_question_endpoint(
     分页获取单个题目的所有学生作答情况，用于按题阅卷。
     """
     import math
+    import os
     from core.image_manager import ImageManager
 
     # 1. 从数据库获取分页数据和总数
@@ -140,17 +82,18 @@ async def get_results_by_question_endpoint(
         image_path_map = ImageManager.batch_assign_images_to_question(
             exam_id, question_id, student_ids
         )
-
     # 4. 为当前页的数据添加 image_url
     answer_results = []
+    img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
     for item in results:
         student_id = item.get("student_id")
-        image_path = image_path_map.get(student_id) # 从map中高效获取
-        
+        image_path = image_path_map.get(student_id)  # 从map中高效获取
+
         image_url = None
         if image_path and image_path.exists():
-            image_url = str(image_path).replace("/data/lzx", "/static", 1)
-        
+            relative_path = str(image_path).replace("/data/lzx", "/static", 1)
+            image_url = f"{img_base}{relative_path}"
+
         answer_results.append(
             StudentAnswerResult(
                 student_id=student_id,
@@ -180,6 +123,74 @@ async def get_results_by_question_endpoint(
     )
     
     return create_data_response(response_data)
+
+@router.get("/{exam_id}/students/{student_id}", response_model=BaseResponse, summary="获取学生所有题目结果")
+async def get_results_by_student_endpoint(exam_id: str, student_id: int):
+    """
+    获取学生所有题目的识别与评分结果
+    
+    Args:
+        exam_id: 考试ID
+        student_id: 学生ID
+    """
+    import os
+    result = get_results_by_student(exam_id, student_id)
+    if not result:
+        logger.error(f"未找到学生OCR结果: exam_id={exam_id}, student_id={student_id}")
+        return create_error_response_pydantic(ErrorCodes.OCR_NOT_FOUND)
+
+    # 为每个结果添加图片URL
+    for item in result:
+        question_id = item.get("question_id")
+        if question_id:
+            image_path = ImageManager.assign_image_to_question(exam_id, student_id, question_id)
+            if image_path and image_path.exists():
+                item["image_url"] = str(image_path).replace("/data/lzx", "/static", 1)
+            else:
+                item["image_url"] = None
+            # 为图片URL添加基础URL
+            img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
+            if item["image_url"]:
+                item["image_url"] = f"{img_base}{item['image_url']}"
+
+    student_results = StudentResultsResponse(
+        exam_id=exam_id,
+        student_id=student_id,
+        results=result
+    )
+    return create_data_response(student_results)
+
+@router.get("/{exam_id}/{student_id}/{question_id}", response_model=BaseResponse, summary="获取学生单个题目结果")
+async def get_single_result_by_ids(exam_id: str, student_id: int, question_id: int):
+    """
+    获取学生单个题目的识别与评分结果
+    
+    Args:
+        exam_id: 考试ID
+        student_id: 学生ID
+        question_id: 题目ID
+    """
+    import os
+    result = get_result(exam_id, student_id, question_id)
+    if not result:
+        logger.error(f"未找到OCR结果: exam_id={exam_id}, student_id={student_id}, question_id={question_id}")
+        return create_error_response_pydantic(ErrorCodes.OCR_NOT_FOUND)
+    image_path = ImageManager.assign_image_to_question(exam_id, student_id, question_id)
+    single_result = SingleResultResponse(
+        exam_id=exam_id,
+        student_id=student_id,
+        question_id=question_id,
+        recognized_text=result.get("recognized_text"),
+        score=result.get("score"),
+        grader_comment=result.get("grader_comment"),
+        created_at=result.get("created_at"),
+        updated_at=result.get("updated_at"),
+        image_url=str(image_path).replace("/data/lzx", "/static", 1) if image_path and image_path.exists() else None
+    )
+    img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
+    if single_result.image_url:
+        single_result.image_url = f"{img_base}{single_result.image_url}"
+    return create_data_response(single_result)
 
 
 @router.patch("/ocr/{exam_id}/{student_id}/{question_id}", response_model=BaseResponse, summary="修订 OCR 文本并记录历史")

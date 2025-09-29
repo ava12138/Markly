@@ -41,7 +41,7 @@ async def assign_image_to_question_endpoint(request: AssignImageRequest):
             question_id=request.question_id,
             is_original=request.is_original
         )
-        
+        import os
         # 如果path为None，说明学生不存在或图片不存在，这是业务逻辑错误
         if path is None:
             logger.error(f"图片分配失败: exam_id={request.exam_id}, student_id={request.student_id}, question_id={request.question_id}")
@@ -49,8 +49,11 @@ async def assign_image_to_question_endpoint(request: AssignImageRequest):
                 ErrorCodes.STUDENT_NOT_FOUND,
                 "学生不存在或图片不存在"
             )
-        
-        return create_data_response({"path": str(path)})
+        img_url = str(path).replace("/data/lzx", "/static", 1) if path and path.exists() else None
+        img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
+        if img_url:
+            img_url = f"{img_base}{img_url}"
+        return create_data_response({"url": img_url})
     except Exception as e:
         logger.error(f"为指定题目分配图片路径失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"文件操作失败: {str(e)}")
