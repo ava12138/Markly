@@ -47,8 +47,17 @@ class APIGrader(BaseGrader):
         目前API阅卷器逐一处理每道题。
         未来可优化为真正的批量请求（如果API支持）。
         """
+        import time
+        
+        # 开始计时和统计
+        start_time = time.time()
         results = []
         total_questions = len(questions)
+        success_count = 0
+        failed_count = 0
+        
+        logger.info(f"开始API单题评分: 共 {total_questions} 道题")
+        
         for i, (question, answer) in enumerate(zip(questions, student_answers)):
             st_answer = student_answers[i]
             logger.info(f"正在阅卷题目 {question.id} ({i+1}/{total_questions})...")
@@ -64,19 +73,27 @@ class APIGrader(BaseGrader):
                         score, rationale = 0.0, "学生未作答或答案为空"
                     else:
                         prompt = self._build_prompt(question, st_answer)
-                        temperature = 0.2 if question.question_type == 'subjective' else 0.0
+                        temperature = float(os.getenv("GRADE_TEMPERATURE", "0.7")) if question.question_type == 'subjective' else 0.0
                         response_json = self._call_api(prompt, temperature)
                         score, rationale = self._parse_response(response_json, question.score)
                 
                 results.append((question.id, score, rationale))
+                success_count += 1
             except Exception as e:
                 logger.error(f"为题目 {question.id} 阅卷失败: {e}", exc_info=True)
                 results.append((question.id, 0.0, f"阅卷失败: {e}"))
+                failed_count += 1
             
             # Update progress
             if on_progress:
                 progress_percentage = (i + 1) / total_questions
                 on_progress(progress_percentage, f"已完成 {i+1}/{total_questions} 题")
+        
+        # 计算总耗时并记录统计信息
+        end_time = time.time()
+        duration = end_time - start_time
+        
+        logger.info(f"API单题评分完成! 总计: {total_questions} 道题, 成功: {success_count}, 失败: {failed_count}, 耗时: {duration:.2f}秒")
                 
         return results
 
@@ -94,14 +111,22 @@ class APIGrader(BaseGrader):
         """
         from concurrent.futures import ThreadPoolExecutor, as_completed
         import os
+        import time
+        
+        # 开始计时和统计
+        start_time = time.time()
         total_questions = len(questions)
+        success_count = 0
+        failed_count = 0
         concurrency = int(os.getenv("GRADE_CONCURRENCY", 8))
         results = [None] * total_questions  # 预分配，保证顺序
+        
+        logger.info(f"开始API并发批量评分: 共 {total_questions} 道题, 并发数: {concurrency}")
 
         def score_one(idx: int, question: Question, st_answer: str):
             if GRADING_INTERRUPTED.is_set():
                 logger.warning("阅卷任务被中断，提前退出。")
-                return (idx, (question.id, 0.0, "任务被中断"))
+                return (idx, (question.id, 0.0, "任务被中断"), False)
             try:
                 logger.info(f"[并发] 正在阅卷题目 {question.id} ({idx+1}/{total_questions})...")
                 if question.question_type == "fill_blank":
@@ -113,13 +138,13 @@ class APIGrader(BaseGrader):
                         logger.info(f"分数{score}，理由{rationale}，学生答案{st_answer}为空。")
                     else:
                         prompt = self._build_prompt(question, st_answer)
-                        temperature = 0.2 if question.question_type == 'subjective' else 0.0
+                        temperature = float(os.getenv("GRADE_TEMPERATURE", "0.7")) if question.question_type == 'subjective' else 0.0
                         response_json = self._call_api(prompt, temperature)
                         score, rationale = self._parse_response(response_json, question.score)
-                return (idx, (question.id, score, rationale))
+                return (idx, (question.id, score, rationale), True)
             except Exception as e:
                 logger.error(f"[并发] 为题目 {question.id} 阅卷失败: {e}", exc_info=True)
-                return (idx, (question.id, 0.0, f"阅卷失败: {e}"))
+                return (idx, (question.id, 0.0, f"阅卷失败: {e}"), False)
 
         with ThreadPoolExecutor(max_workers=concurrency) as executor:
             future_to_idx = {
@@ -128,12 +153,22 @@ class APIGrader(BaseGrader):
             }
             finished = 0
             for future in as_completed(future_to_idx):
-                idx, result = future.result()
+                idx, result, success = future.result()
                 results[idx] = result
+                if success:
+                    success_count += 1
+                else:
+                    failed_count += 1
                 finished += 1
                 if on_progress:
                     on_progress(finished / total_questions, f"已完成 {finished}/{total_questions} 题")
 
+        # 计算总耗时并记录统计信息
+        end_time = time.time()
+        duration = end_time - start_time
+        
+        logger.info(f"API并发批量评分完成! 总计: {total_questions} 道题, 成功: {success_count}, 失败: {failed_count}, 耗时: {duration:.2f}秒, 并发数: {concurrency}")
+        
         return results
 
     def _call_api(self, prompt: str, temperature: float) -> Dict[str, Any]:
@@ -144,14 +179,35 @@ class APIGrader(BaseGrader):
             
             from core.prompts import GraderPrompts
             system_prompt = GraderPrompts.get_system_prompt()
-            response = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt}
-                ],
-                temperature=temperature,
-            )
+            # 优先尝试启用严格JSON输出；若不被网关/模型支持则自动回退
+            extra_kwargs = {}
+            try_json_mode = os.getenv("GRADE_STRICT_JSON", "1") == "1"
+            if try_json_mode:
+                extra_kwargs["response_format"] = {"type": "json_object"}
+
+            try:
+                response = self.client.chat.completions.create(
+                    model=self.model_name,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": prompt}
+                    ],
+                    temperature=temperature,
+                    **extra_kwargs,
+                )
+            except Exception as e:
+                if try_json_mode:
+                    logger.warning(f"严格JSON输出模式不可用，回退到普通文本: {e}")
+                    response = self.client.chat.completions.create(
+                        model=self.model_name,
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": prompt}
+                        ],
+                        temperature=temperature,
+                    )
+                else:
+                    raise
             
             content = response.choices[0].message.content
             logger.info(f"API响应成功，内容长度: {len(content)} 字符")
@@ -229,5 +285,4 @@ class APIGrader(BaseGrader):
     def _build_prompt(self, question: Question, student_answer: str) -> str:
         """构建结构化的阅卷提示词，委托给 GraderPrompts 类。"""
         prompt = GraderPrompts.get_prompt(question, student_answer)
-        logger.info(f"prompt: {prompt}")
         return prompt

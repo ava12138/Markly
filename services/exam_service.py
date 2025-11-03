@@ -79,3 +79,52 @@ class ExamService:
             "question_count": question_count,
             "total_tasks": total_tasks
         }
+
+    @staticmethod
+    def create_exam(exam_data: Dict[str, Any]) -> Dict[str, Any]:
+        """创建试卷"""
+        try:
+            exam_paper = exam_data.get("exam_paper")
+            img_root_path = exam_data.get("img_root_path")
+            return api_client.create_exam(exam_paper, img_root_path)
+        except Exception as e:
+            logger.error(f"创建试卷失败: {e}")
+            raise
+
+    @staticmethod
+    def update_question_answer(exam_id: str, question_id: int, answer: str, explanation: str = None) -> Dict[str, Any]:
+        """
+        更新指定题目的标准答案和解析
+        
+        Args:
+            exam_id: 试卷ID
+            question_id: 题目ID
+            answer: 新的标准答案
+            explanation: 新的解析内容（可选）
+            
+        Returns:
+            更新结果
+        """
+        try:
+            return api_client.update_question_answer(exam_id, question_id, answer, explanation)
+        except Exception as e:
+            logger.error(f"更新题目答案失败: {e}", exc_info=True)
+            raise
+
+    @staticmethod
+    def batch_update_answers(exam_id: str, answers: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        批量更新试卷题目的标准答案和解析
+        
+        Args:
+            exam_id: 试卷ID
+            answers: 答案列表，每个包含question_id、answer和可选的explanation字段
+            
+        Returns:
+            批量更新结果
+        """
+        try:
+            return api_client.batch_update_answers(exam_id, answers)
+        except Exception as e:
+            logger.error(f"批量更新答案失败: {e}", exc_info=True)
+            raise

@@ -12,17 +12,17 @@ import streamlit as st
 from schemas import ExamPaper
 from utils.image_utils import bytes_to_base64
 
-# 在读取环境变量前加载 .env（override=True 允许运行时修改）
+# 在读取环境变量前加载 .env（不覆盖已有环境变量，便于启动脚本传入 FASTAPI_BASE 等）
 from dotenv import load_dotenv
-load_dotenv(override=True)
+load_dotenv(override=False)
 
 class APIClient:
     """统一的后端API客户端"""
     
     def __init__(self):
         self.api_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
-        self.timeout = int(os.getenv("API_TIMEOUT", "90"))  # 短任务默认超时
-        self.long_timeout = int(os.getenv("LONG_API_TIMEOUT", "600"))  # 长任务默认超时
+        self.timeout = int(os.getenv("API_TIMEOUT", "15"))  # 短任务默认超时
+        self.long_timeout = int(os.getenv("LONG_API_TIMEOUT", "120"))  # 长任务默认超时
     
     def _get_headers(self) -> Dict[str, str]:
         """获取请求头，包含认证信息。在非Streamlit环境中会静默失败。"""
@@ -195,7 +195,7 @@ class APIClient:
     ) -> Dict[str, Any]:
         """通过ID调用OCR识别，返回识别文本和图片URL"""
         endpoint = f"/ocr/{exam_id}/{student_id}/{question_id}"
-        return self.get(endpoint, timeout=timeout)
+        return self.post(endpoint, timeout=timeout)
     
     def grade(
         self,
@@ -222,10 +222,51 @@ class APIClient:
         result = self.get(f"/results/{exam_id}/students/{student_id}")
         return result.get("results", [])
 
-    def get_results_by_questions(self, exam_id: str, question_id: int, page: int = 1, page_size: int = 50) -> Dict[str, Any]:
+    def get_results_by_questions(self, exam_id: str, question_id: int, page: int = 1, page_size: int = 50, score: Optional[float] = None, text_filter: Optional[str] = None) -> Dict[str, Any]:
         """分页获取单个题目的所有学生作答"""
         params = {"page": page, "page_size": page_size}
+        if score is not None:
+            params["score"] = score
+        if text_filter:
+            params["text_filter"] = text_filter
         return self.get(f"/results/{exam_id}/questions/{question_id}", params=params)
+
+    def get_results_by_comparison(
+        self,
+        exam_id: str,
+        comparison_type: Optional[str] = None,
+        compare_flags: Optional[List[int]] = None,
+        question_ids: Optional[List[int]] = None,
+        secret_codes: Optional[List[str]] = None,
+        page: int = 1,
+        page_size: int = 20
+    ) -> Dict[str, Any]:
+        """
+        根据质检对比筛选条件获取学生结果数据
+        
+        Args:
+            exam_id: 试卷ID
+            comparison_type: 对比类型 'total'(总分) | 'item'(逐题)
+            compare_flags: 对比结果标志列表 [0,1,2,3,4,5] (0=不一致, 1=一致, 2=阈值内, 3=异常, 4=高质量, 5=奖励分)
+            question_ids: 题目ID列表
+            secret_codes: 学生密号列表
+            page: 页码（从1开始）
+            page_size: 每页条数
+        """
+        # 构建符合后端期望的嵌套格式
+        filters = {
+            "comparison_type": comparison_type,
+            "compare_flags": compare_flags,
+            "question_ids": question_ids,
+            "secret_codes": secret_codes
+        }
+        
+        payload = {
+            "filters": filters,
+            "page": page,
+            "page_size": page_size
+        }
+        return self.post(f"/results/by-comparison/{exam_id}", json=payload)
 
     def get_student_manual_score(self, exam_id: str, secret_code: str, question_id: int) -> Optional[float]:
         """获取学生题目人工分数"""
@@ -304,27 +345,6 @@ class APIClient:
         result = response.json()
         # 统一处理响应格式，支持新的BaseResponse格式
         return result.get("data", result) if isinstance(result, dict) and "data" in result else result
-    
-    def clear_mismatched_data(
-        self,
-        exam_id: str,
-        question_id: Optional[int] = None,
-        compare_flag: Optional[int] = None,
-        clear_recognition: bool = False
-    ) -> Dict[str, Any]:
-        """清空质量对比中不一致的数据"""
-        payload = {}
-        if question_id is not None:
-            payload["question_id"] = question_id
-        if compare_flag is not None:
-            payload["compare_flag"] = compare_flag
-        if clear_recognition:
-            payload["clear_recognition"] = clear_recognition
-            
-        return self.post(
-            f"/stats/quality-comparison/{exam_id}/clear-mismatched",
-            json=payload
-        )
     
     def record_grade(
         self, 
@@ -409,6 +429,7 @@ class APIClient:
         exam_id: str,
         mode: str = "local",
         user_id: int = None,
+        question_id: int = None,
         timeout: int = None,
     ) -> Dict[str, Any]:
         """
@@ -420,6 +441,7 @@ class APIClient:
             exam_id (str): 考试ID
             mode (str): 识别模式，默认"local"
             user_id (int, 可选): 操作用户ID，用于记录历史
+            question_id (int, 可选): 题目ID筛选参数，如果提供则只处理该题目的未识别图片
         Returns:
             Dict[str, Any]: 批量处理结果，包含成功/失败统计和详细结果
         Raises:
@@ -429,6 +451,7 @@ class APIClient:
             "exam_id": exam_id,
             "mode": mode,
             "user_id": user_id,
+            "question_id": question_id,
         }
         return self.post("/ocr/batch", json=payload, timeout=timeout or self.long_timeout)
     
@@ -438,6 +461,7 @@ class APIClient:
         exam_id: str,
         mode: str = "api",
         user_id: int = None,
+        question_id: int = None,
         timeout: int = None,
     ) -> Dict[str, Any]:
         """
@@ -449,6 +473,7 @@ class APIClient:
             exam_id (str): 考试ID
             mode (str): 评分模式，默认"api"
             user_id (int, 可选): 操作用户ID，用于记录历史
+            question_id (int, 可选): 题目ID筛选参数，如果提供则只处理该题目的未评分数据
         Returns:
             Dict[str, Any]: 批量处理结果，包含成功/失败统计和详细结果
         Raises:
@@ -458,6 +483,7 @@ class APIClient:
             "exam_id": exam_id,
             "mode": mode,
             "user_id": user_id,
+            "question_id": question_id,
         }
         return self.post("/grade/batch", json=payload, timeout=timeout or self.long_timeout)
 
@@ -468,7 +494,58 @@ class APIClient:
             "img_root_path": img_root_path,
         }
         return self.post("/exams/", json=payload)
-    
+
+    def update_question_answer(self, exam_id: str, question_id: int, answer: str, explanation: str = None) -> Dict[str, Any]:
+        """更新试卷题目的标准答案和解析"""
+        payload = {
+            "answer": answer
+        }
+        if explanation is not None:
+            payload["explanation"] = explanation
+        return self.put(f"/exams/{exam_id}/questions/{question_id}/answer", json=payload)
+
+    def batch_update_answers(self, exam_id: str, answers: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        批量更新试卷题目的标准答案和解析
+        
+        Args:
+            exam_id: 试卷ID
+            answers: 答案列表，每个字典应包含：
+                - question_id (int): 题目ID，必需
+                - answer (str): 标准答案内容，必需
+                - explanation (str, optional): 解析内容，可选
+                
+        Returns:
+            Dict[str, Any]: 包含更新结果的响应
+            
+        Example:
+            answers = [
+                {
+                    "question_id": 1,
+                    "answer": "这是标准答案",
+                    "explanation": "这是解析内容"
+                },
+                {
+                    "question_id": 2,
+                    "answer": "另一个答案"
+                    # explanation 可选，不提供则不更新解析
+                }
+            ]
+        """
+        # 验证answers格式
+        for i, answer_data in enumerate(answers):
+            if not isinstance(answer_data, dict):
+                raise ValueError(f"answers[{i}] 必须是字典类型")
+            if "question_id" not in answer_data:
+                raise ValueError(f"answers[{i}] 缺少必需的 question_id 字段")
+            if "answer" not in answer_data:
+                raise ValueError(f"answers[{i}] 缺少必需的 answer 字段")
+        
+        payload = {
+            "answers": answers
+        }
+        return self.put(f"/exams/{exam_id}/answers/batch", json=payload)
+
     # ==================== 统计信息API ====================
     
     def get_system_overview(self) -> Dict[str, Any]:
@@ -498,71 +575,30 @@ class APIClient:
         }
         return self.get(f"/stats/students-by-score-range/{exam_id}", params=params)
     
-    def get_quality_comparison(
-        self, 
-        exam_id: str,
-        comparison_type: Optional[str] = None,
-        compare_flags: Optional[List[int]] = None,
-        question_ids: Optional[List[int]] = None,
-        secret_codes: Optional[List[str]] = None,
-        page: int = 1,
-        page_size: int = 20,
-        order_by: str = "secret_code",
-        order_desc: bool = False
-    ) -> Dict[str, Any]:
+    
+    def get_quality_comparison_global_stats(self, exam_id: str,  compare_flag: Optional[int] = None, question_id: Optional[int] = None) -> Dict[str, Any]:
         """
-        获取质量对比数据（支持筛选和分页）
+        获取质量对比全局统计信息
         
         Args:
             exam_id: 试卷ID
-            comparison_type: 对比类型 'total'(总分) | 'item'(逐题) | 'all'(全部)
-            compare_flags: 对比结果标志列表 [0,1,2,3]
-            question_ids: 题目ID列表
-            secret_codes: 学生密号列表
-            page: 页码（从1开始）
-            page_size: 每页条数
-            order_by: 排序字段
-            order_desc: 是否降序
-        """
-        # 构建请求体
-        query_data = {
-            "page": page,
-            "page_size": page_size,
-            "order_by": order_by,
-            "order_desc": order_desc
-        }
-        
-        # 构建筛选条件，总是包含filters字段
-        filters = {}
-        if comparison_type is not None:
-            filters["comparison_type"] = comparison_type
-        if compare_flags is not None:
-            filters["compare_flags"] = compare_flags
-        if question_ids is not None:
-            filters["question_ids"] = question_ids
-        if secret_codes is not None:
-            filters["secret_codes"] = secret_codes
+            compare_flag: 可选的对比标志筛选 (0-5)
+            question_id: 可选的题目ID筛选
             
-        # 总是添加filters字段，即使为空
-        query_data["filters"] = filters if filters else None
-        
-        return self.post(f"/stats/quality-comparison/{exam_id}", json=query_data)
-    
-    def get_quality_comparison_global_stats(self, exam_id: str) -> Dict[str, Any]:
+        Returns:
+            dict: 全局统计数据，包含详细的统计结构
         """
-        获取质量对比全局统计信息
-        专门用于获取全局统计，不包含分页数据
-        """
-        import logging
-        logger = logging.getLogger(__name__)
-        
-        url = f"/stats/quality-comparison-global-stats/{exam_id}"
-        logger.info(f"🔍 API客户端调试：发送GET请求到 {url}")
-        
-        result = self.get(url)
-        logger.info(f"🔍 API客户端调试：收到响应，类型={type(result)}, keys={list(result.keys()) if isinstance(result, dict) else 'Not dict'}")
-        
-        return result
+        params = {}
+        if compare_flag is not None:
+            params["compare_flag"] = compare_flag
+        if question_id is not None:
+            params["question_id"] = question_id
+            
+        response = self.get(f"/stats/quality-comparison-global-stats/{exam_id}", params=params)
+        # 提取global_stats字段，保持与UI层期望的数据结构一致
+        if isinstance(response, dict) and "data" in response:
+            return response["data"].get("global_stats", {})
+        return response.get("global_stats", {}) if isinstance(response, dict) else {}
     
     def get_quality_comparison_data_only(
         self,
@@ -601,16 +637,129 @@ class APIClient:
         query_data["skip_global_stats"] = True  # 标记跳过全局统计
         
         return self.post(f"/stats/quality-comparison/{exam_id}", json=query_data)
+
+    def clear_mismatched_data(
+        self,
+        exam_id: str,
+        question_id: Optional[int] = None,
+        compare_flag: Optional[int] = None,
+        clear_recognition: bool = False
+    ) -> Dict[str, Any]:
+        """清空质量对比中不一致的数据"""
+        # 注意：该后端端点参数为查询参数，POST JSON 会被忽略
+        params = {}
+        if question_id is not None:
+            params["question_id"] = question_id
+        if compare_flag is not None:
+            params["compare_flag"] = compare_flag
+        if clear_recognition:
+            params["clear_recognition"] = str(bool(clear_recognition)).lower()
+
+        response = self._request(
+            "POST",
+            f"/stats/quality-comparison/{exam_id}/clear-mismatched",
+            params=params,
+        )
+        result = response.json()
+        return result.get("data", result) if isinstance(result, dict) and "data" in result else result
+          
+    def clear_by_question_and_score(
+        self,
+        exam_id: str,
+        question_id: int,
+        score: float,
+        clear_recognition: bool = False
+    ) -> Dict[str, Any]:
+        """按题号与分数清理评分/识别结果"""
+        params = {
+            "question_id": question_id,
+            "score": score,
+        }
+        if clear_recognition:
+            params["clear_recognition"] = str(bool(clear_recognition)).lower()
+        response = self._request(
+            "POST",
+            f"/stats/clear-by-question-score/{exam_id}",
+            params=params,
+        )
+        result = response.json()
+        return result.get("data", result) if isinstance(result, dict) and "data" in result else result
+          
+    def export_quality_comparison(
+        self,
+        *,
+        exam_id: str,
+        comparison_type: Optional[str] = None,
+        export_scope: str = "anomaly",
+        compare_flags: Optional[List[int]] = None,
+        question_ids: Optional[List[int]] = None,
+        secret_codes: Optional[List[str]] = None,
+        export_format: str = "dbf",
+        timeout: int = None,
+    ) -> Dict[str, Any]:
+        """
+        导出质量对比数据（文件下载）。
+        返回字节内容与建议文件名，由上层UI通过下载控件保存。
+        """
+        # 组装请求体：与分页接口相同的查询结构
+        query_data = {
+            "page": 1,
+            "page_size": 1,  # 导出不依赖分页，服务端忽略
+            "order_by": "secret_code",
+            "order_desc": False,
+            "filters": {
+                "comparison_type": comparison_type,
+                "compare_flags": compare_flags,
+                "question_ids": question_ids,
+                "secret_codes": secret_codes,
+            }
+        }
+        # 清理空filters
+        if query_data["filters"] and all(v is None for v in query_data["filters"].values()):
+            query_data["filters"] = None
+
+        # 构造URL（querystring传导出格式与范围）
+        endpoint = f"/stats/quality-comparison/{exam_id}/export"
+        params = {
+            "export_format": export_format,
+            "export_scope": export_scope,
+        }
+        url = f"{self.api_base.rstrip('/')}/{endpoint.lstrip('/')}"
+        headers = self._get_headers()
+        headers["Content-Type"] = "application/json"
+
+        response = requests.post(
+            url,
+            json=query_data,
+            params=params,
+            headers=headers,
+            timeout=timeout or self.long_timeout,
+            stream=True,
+        )
+        response.raise_for_status()
+
+        # 解析文件名
+        cd = response.headers.get("Content-Disposition", "")
+        filename = "export.bin"
+        if "filename=" in cd:
+            try:
+                filename = cd.split("filename=")[-1].strip().strip('"')
+            except Exception:
+                pass
+
+        content = response.content
+        mime = response.headers.get("Content-Type", "application/octet-stream")
+        return {"content": content, "filename": filename, "mime": mime}
     
     # ==================== 任务控制API ====================
     
     def get_task_status(self, task_id: str) -> Dict[str, Any]:
         """获取任务状态"""
-        return self.get(f"/tasks/{task_id}")
+        return self.get(f"/tasks/{task_id}", timeout=self.long_timeout)
     
     def get_task_progress(self, task_id: str) -> Dict[str, Any]:
         """获取任务进度"""
-        return self.get(f"/tasks/{task_id}/progress")
+        return self.get(f"/tasks/{task_id}/progress", timeout=self.long_timeout)
     
     def cancel_task(self, task_id: str, force: bool = False) -> Dict[str, Any]:
         """取消任务"""
@@ -673,4 +822,4 @@ class APIClient:
 api_client = APIClient()
 
 # 导出API客户端实例
-__all__ = ["api_client"] 
+__all__ = ["api_client"]

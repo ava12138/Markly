@@ -163,7 +163,7 @@ class TaskManager:
                 if task.completed_items >= task.total_items:
                     task.status = TaskStatus.COMPLETED
                     task.end_time = time.time()
-                    logger.info(f"任务完成: {task_id}, 成功: {task.success_count}, 失败: {task.failed_count}")
+                    logger.debug(f"任务完成: {task_id}, 成功: {task.success_count}, 失败: {task.failed_count}")
     
     def mark_task_failed(self, task_id: str, error_message: str) -> None:
         """标记任务失败"""

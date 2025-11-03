@@ -100,3 +100,12 @@ class StatsService:
         except Exception as e:
             logger.error(f"获取分数区间学生明细失败: {e}")
             raise
+
+    @staticmethod
+    def clear_by_question_and_score(exam_id: str, question_id: int, score: float, clear_recognition: bool = False) -> Dict[str, Any]:
+        """按题号与分数清理评分/识别结果的封装"""
+        try:
+            return api_client.clear_by_question_and_score(exam_id, question_id, score, clear_recognition)
+        except Exception as e:
+            logger.error(f"按题号与分数清理失败: exam_id={exam_id}, question_id={question_id}, score={score}, clear_recognition={clear_recognition}, err={e}")
+            raise

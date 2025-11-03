@@ -23,6 +23,32 @@ class ComparisonService:
         except Exception as e:
             logger.error(f"获取全局统计失败: {e}")
             raise
+    
+    @staticmethod
+    def get_comparison_global_stats_with_filters(
+        exam_id: str, 
+        compare_flag: Optional[int] = None, 
+        question_id: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """
+        获取带筛选条件的全局统计信息
+        
+        Args:
+            exam_id: 试卷ID
+            compare_flag: 可选的对比标志筛选 (0-5)
+            question_id: 可选的题目ID筛选
+            
+        Returns:
+            dict: 筛选后的全局统计数据
+        """
+        try:
+            # 使用带筛选条件的全局统计API
+            return api_client.get_quality_comparison_global_stats(
+                exam_id, compare_flag=compare_flag, question_id=question_id
+            )
+        except Exception as e:
+            logger.error(f"获取筛选统计失败: {e}")
+            raise
 
     @staticmethod
     def get_comparison_data(
@@ -34,21 +60,27 @@ class ComparisonService:
         page: int = 1,
         page_size: int = 20,
         order_by: str = "secret_code",
-        order_desc: bool = False
+        order_desc: bool = False,
+        include_global_stats: bool = False,
     ) -> Dict[str, Any]:
         """获取质检对比分页数据（标准大厂快速架构）"""
         try:
-            return api_client.get_quality_comparison_data_only(
-                exam_id=exam_id,
-                comparison_type=comparison_type,
-                compare_flags=compare_flags,
-                question_ids=question_ids,
-                secret_codes=secret_codes,
-                page=page,
-                page_size=page_size,
-                order_by=order_by,
-                order_desc=order_desc
-            )
+            if include_global_stats:
+                # 返回同时包含全局统计的结果，便于根据筛选条件动态更新统计卡片
+                return NULL
+            else:
+                # 轻量数据，仅分页数据，跳过全局统计
+                return api_client.get_quality_comparison_data_only(
+                    exam_id=exam_id,
+                    comparison_type=comparison_type,
+                    compare_flags=compare_flags,
+                    question_ids=question_ids,
+                    secret_codes=secret_codes,
+                    page=page,
+                    page_size=page_size,
+                    order_by=order_by,
+                    order_desc=order_desc
+                )
         except Exception as e:
             logger.error(f"获取质检对比数据失败: {e}")
             raise
@@ -84,3 +116,31 @@ class ComparisonService:
             exam.get("exam_id", "unknown") 
             for exam in exams
         }
+
+    @staticmethod
+    def export_quality_comparison(
+        *,
+        exam_id: str,
+        comparison_type: Optional[str] = None,
+        export_scope: str = "anomaly",
+        compare_flags: Optional[List[int]] = None,
+        question_ids: Optional[List[int]] = None,
+        secret_codes: Optional[List[str]] = None,
+        export_format: str = "dbf",
+    ) -> Dict[str, Any]:
+        """
+        导出质量对比数据，返回字节、文件名与MIME类型。
+        """
+        try:
+            return api_client.export_quality_comparison(
+                exam_id=exam_id,
+                comparison_type=comparison_type,
+                export_scope=export_scope,
+                compare_flags=compare_flags,
+                question_ids=question_ids,
+                secret_codes=secret_codes,
+                export_format=export_format,
+            )
+        except Exception as e:
+            logger.error(f"导出质量对比数据失败: {e}")
+            raise

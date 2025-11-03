@@ -147,13 +147,32 @@ def postprocess_ocr(text: str, question_id: int = None, question_type: str = Non
         for wrong, right in latex_patterns.items():
             text = re.sub(wrong, right, text)
             
-        # 增加一个更智能的 O -> 0 替换，只在数字上下文中进行
-        # 场景1: 数字O数字 -> 数字0数字 (e.g., "1O1" -> "101")
-        text = re.sub(r'(\d)O(\d)', r'\1' + '0' + r'\2', text)
-        # 场景2: 数字O -> 数字0 (e.g., "1O" -> "10")
-        text = re.sub(r'(\d)O', r'\1' + '0', text)
-        # 场景3: O数字 -> 0数字 (e.g., "O1" -> "01")
-        text = re.sub(r'O(\d)', '0' + r'\1', text)
+        # 增加一个更智能的 O/o -> 0 替换，只在数字上下文中进行
+        # 使用 \g<1> 语法避免 "\10" 被解析为第10组
+        # 场景1: 数字O/o数字 -> 数字0数字 (e.g., "1O1" -> "101")
+        text = re.sub(r'(\d)[Oo](\d)', r'\g<1>0\g<2>', text)
+        # 场景2: 数字O/o -> 数字0 (e.g., "1O" -> "10")
+        text = re.sub(r'(\d)[Oo]', r'\g<1>0', text)
+        # 场景3: O/o数字 -> 0数字 (e.g., "O1" -> "01")
+        text = re.sub(r'[Oo](\d)', r'0\g<1>', text)
+
+        # 场景4: 去除题号后仅剩 "O/o" 的情况，视为数字 0
+        # 例如："14. O"、"(14) o" 等。仅在填空题启用，避免影响普通文本。
+        if question_id is not None:
+            # 去除常见题号前缀格式
+            def _strip_question_prefix(s: str, qid: int) -> str:
+                s = s.strip()
+                # 如 ^{14}.、$14$.
+                s = re.sub(r'^\s*(\$)?\^?\{?' + str(qid) + r'\}?\$?[\.、。|]?\s*', '', s)
+                # 如 (14) 、[14]
+                s = re.sub(r'^\s*\(' + str(qid) + r'\)\s*', '', s)
+                s = re.sub(r'^\s*\[' + str(qid) + r'\]\s*', '', s)
+                return s.strip()
+
+            remaining = _strip_question_prefix(text, question_id)
+            # 若去题号后仅剩单个 O/o（允许尾部空格），则将末尾 O 替换为 0
+            if re.fullmatch(r'[Oo]', remaining):
+                text = re.sub(r'[Oo]\s*$', '0', text.strip())
 
         # 去除多余空格
         text = re.sub(r'\s+', ' ', text).strip()

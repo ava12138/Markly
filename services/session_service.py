@@ -161,11 +161,147 @@ class SessionManager:
             'ocr_text_answer': "",
             'questions': [],
             'paper_image': None,
-            'answer_image': None
+            'answer_image': None,
+            # 新增：工作模式相关状态
+            'work_mode': "新建试卷",  # "新建试卷" 或 "补充答案"
+            'selected_exam_for_supplement': None,  # 补充答案模式下选择的试卷
+            'supplement_answers': {},  # 补充答案模式下的答案缓存 {question_id: answer_text}
+            'supplement_ocr_results': {},  # 补充答案模式下的OCR结果缓存 {question_id: ocr_text}
+            'supplement_answer_images': {},  # 补充答案模式下的答案图片缓存 {question_id: image}
         }
         for key, default_value in paper_input_keys.items():
             if key not in st.session_state:
                 st.session_state[key] = default_value
+
+    @staticmethod
+    def reset_paper_input_state():
+        """
+        重置试卷录入页面的所有状态变量到初始值。
+        用于保存试卷后清理状态，准备下一次录入。
+        """
+        paper_input_keys = {
+            'ocr_text_paper': "",
+            'ocr_text_answer': "",
+            'questions': [],
+            'paper_image': None,
+            'answer_image': None,
+            'work_mode': "新建试卷",
+            'selected_exam_for_supplement': None,
+            'supplement_answers': {},
+            'supplement_ocr_results': {},
+            'supplement_answer_images': {},
+        }
+        
+        for key, default_value in paper_input_keys.items():
+            if key in st.session_state:
+                st.session_state[key] = default_value
+        
+        logger.info("试卷录入页面状态已重置")
+
+    @staticmethod
+    def get_supplement_answer_key(question_id: int) -> str:
+        """
+        获取补充答案模式下指定题目的答案缓存键
+        
+        Args:
+            question_id: 题目ID
+            
+        Returns:
+            会话状态中的答案缓存键
+        """
+        return f"supplement_answer_{question_id}"
+
+    @staticmethod
+    def get_supplement_ocr_key(question_id: int) -> str:
+        """
+        获取补充答案模式下指定题目的OCR结果缓存键
+        
+        Args:
+            question_id: 题目ID
+            
+        Returns:
+            会话状态中的OCR结果缓存键
+        """
+        return f"supplement_ocr_{question_id}"
+
+    @staticmethod
+    def clear_supplement_cache():
+        """
+        清除补充答案模式的所有缓存
+        """
+        keys_to_clear = [
+            'supplement_answers',
+            'supplement_ocr_results', 
+            'supplement_answer_images',
+            'selected_exam_for_supplement'
+        ]
+        for key in keys_to_clear:
+            if key in st.session_state:
+                st.session_state[key] = {} if key != 'selected_exam_for_supplement' else None
+
+    @staticmethod
+    def update_supplement_answer(question_id: int, answer: str):
+        """
+        更新补充答案模式下指定题目的答案
+        
+        Args:
+            question_id: 题目ID
+            answer: 答案内容
+        """
+        if 'supplement_answers' not in st.session_state:
+            st.session_state.supplement_answers = {}
+        st.session_state.supplement_answers[question_id] = answer
+
+    @staticmethod
+    def get_supplement_answer(question_id: int) -> str:
+        """
+        获取补充答案模式下指定题目的答案文本
+        
+        Args:
+            question_id: 题目ID
+            
+        Returns:
+            答案文本，如果不存在则返回空字符串
+        """
+        key = SessionManager.get_supplement_answer_key(question_id)
+        return st.session_state.get(key, "")
+
+    @staticmethod
+    def add_new_question(question_id: int):
+        """
+        添加新题目到当前试卷的题目列表中
+        
+        Args:
+            question_id: 新题目的ID（题号）
+        """
+        if 'questions' not in st.session_state:
+            st.session_state.questions = []
+        
+        # 检查题目ID是否已存在
+        existing_ids = [q["id"] for q in st.session_state.questions]
+        if question_id in existing_ids:
+            logger.warning(f"题目ID {question_id} 已存在，跳过添加")
+            return
+        
+        # 创建新题目的默认结构
+        new_question = {
+            "id": question_id,
+            "content": "",
+            "standard_answer": "",
+            "explanation": "",
+            "score": 7.0,
+            "question_type": "fill_blank",
+            "num_blanks": 1,
+            "crop_coordinates": {
+                "x": 0,
+                "y": 0,
+                "width": 100,
+                "height": 100
+            }
+        }
+        
+        st.session_state.questions.append(new_question)
+        logger.info(f"成功添加新题目，题号: {question_id}")
 
     @staticmethod
     def initialize_user_management_page_state():
@@ -317,7 +453,8 @@ class SessionManager:
             st.session_state[f"pristine_{text_key}"] = text
             st.session_state[score_key] = result.get("score")
             st.session_state[comment_key] = result.get("grader_comment")
-            st.session_state[f"img_url_{student_id}_{question_id}"] = result.get("img_url")
+            # 统一使用 image_url 键，避免与旧 img_url 不一致
+            st.session_state[f"image_url_{student_id}_{question_id}"] = result.get("image_url")
             
             return result
         except Exception as e:
@@ -627,7 +764,10 @@ class SessionManager:
     @staticmethod
     def set_ocr_text(student_id: int, question_id: int, text: str, key_prefix: str = ""):
         """设置指定学生某题的OCR文本。"""
-        st.session_state[SessionManager.get_editable_ocr_text_key(student_id, question_id, key_prefix)] = text
+        key = SessionManager.get_editable_ocr_text_key(student_id, question_id, key_prefix)
+        st.session_state[key] = text
+        # 同步更新 pristine 副本，确保后续对比不误判为用户更改
+        st.session_state[f"pristine_{key}"] = text
 
     @staticmethod
     def set_comment(student_id: int, question_id: int, comment: str, key_prefix: str = ""):
@@ -655,3 +795,108 @@ class SessionManager:
             if key in st.session_state:
                 del st.session_state[key]
         logger.info(f"已清除缓存: S={student_id}, Q={question_id}, Prefix={key_prefix}")
+
+    @staticmethod
+    def save_grading_progress(exam_id: str, question_id: int, page_num: int, answer_index: int, score_filter: Optional[float] = None, text_filter: Optional[str] = None):
+        """
+        保存阅卷进度到会话状态中，支持页面刷新后恢复
+        
+        Args:
+            exam_id: 试卷ID
+            question_id: 题目ID
+            page_num: 当前页码
+            answer_index: 当前答卷索引
+            score_filter: 分数筛选条件
+            text_filter: 文本筛选条件
+        """
+        import time
+        
+        if 'grading_progress_cache' not in st.session_state:
+            st.session_state.grading_progress_cache = {}
+        
+        progress_key = f"{exam_id}_{question_id}_{score_filter if score_filter is not None else 'all'}_{text_filter if text_filter is not None else 'all'}"
+        st.session_state.grading_progress_cache[progress_key] = {
+            'exam_id': exam_id,
+            'question_id': question_id,
+            'page_num': page_num,
+            'answer_index': answer_index,
+            'score_filter': score_filter,
+            'text_filter': text_filter,
+            'timestamp': time.time()
+        }
+        
+        logger.info(f"已保存阅卷进度: 试卷{exam_id}, 题目{question_id}, 页码{page_num}, 索引{answer_index}")
+
+    @staticmethod
+    def get_grading_progress(exam_id: str, question_id: int, score_filter: Optional[float] = None, text_filter: Optional[str] = None) -> Optional[Dict]:
+        """
+        获取指定试卷和题目的阅卷进度
+        
+        Args:
+            exam_id: 试卷ID
+            question_id: 题目ID
+            score_filter: 分数筛选条件
+            text_filter: 文本筛选条件           
+        Returns:
+            进度信息字典，如果没有缓存则返回None
+        """
+        if 'grading_progress_cache' not in st.session_state:
+            return None
+        
+        progress_key = f"{exam_id}_{question_id}_{score_filter if score_filter is not None else 'all'}_{text_filter if text_filter is not None else 'all'}"
+        return st.session_state.grading_progress_cache.get(progress_key)
+
+    @staticmethod
+    def clear_grading_progress(exam_id: str = None, question_id: int = None):
+        """
+        清除阅卷进度缓存
+        
+        Args:
+            exam_id: 如果指定，只清除该试卷的进度
+            question_id: 如果指定，只清除该题目的进度
+        """
+        if 'grading_progress_cache' not in st.session_state:
+            return
+        
+        if exam_id is None and question_id is None:
+            # 清除所有进度
+            st.session_state.grading_progress_cache = {}
+            logger.info("已清除所有阅卷进度缓存")
+        else:
+            # 清除指定条件的进度
+            keys_to_remove = []
+            for key, progress in st.session_state.grading_progress_cache.items():
+                if (exam_id is None or progress['exam_id'] == exam_id) and \
+                   (question_id is None or progress['question_id'] == question_id):
+                    keys_to_remove.append(key)
+            
+            for key in keys_to_remove:
+                del st.session_state.grading_progress_cache[key]
+            
+            logger.info(f"已清除匹配条件的阅卷进度缓存: 试卷{exam_id}, 题目{question_id}")
+
+    @staticmethod
+    def restore_grading_progress(exam_id: str, question_id: int, score_filter: Optional[float] = None, text_filter: Optional[str] = None) -> bool:
+        """
+        恢复阅卷进度到当前会话状态
+        
+        Args:
+            exam_id: 试卷ID
+            question_id: 题目ID
+            score_filter: 分数筛选条件
+            text_filter: 文本筛选条件           
+        Returns:
+            是否成功恢复进度
+        """
+        progress = SessionManager.get_grading_progress(exam_id, question_id, score_filter, text_filter)
+        if not progress:
+            return False
+        
+        mode_state = st.session_state.grading_by_question_mode
+        
+        # 恢复进度信息
+        mode_state["current_page_num"] = progress['page_num']
+        mode_state["current_answer_index"] = progress['answer_index']
+        
+        logger.info(f"已恢复阅卷进度: 试卷{exam_id}, 题目{question_id}, 页码{progress['page_num']}, 索引{progress['answer_index']}")
+        return True

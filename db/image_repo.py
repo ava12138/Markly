@@ -122,6 +122,68 @@ def get_student_question_image(exam_id: str, secret_code: str, question_id: int)
         db.close()
 
 
+def batch_get_student_question_image_urls(
+    exam_id: str, student_secret_codes: List[str], question_id: int
+) -> Dict[str, str]:
+    """
+    批量获取多个学生针对同一题目的图片URL。
+    使用单次数据库查询优化性能。
+
+    Args:
+        exam_id: 考试ID。
+        student_secret_codes: 学生密号列表。
+        question_id: 题目ID。
+
+    Returns:
+        一个字典，映射 secret_code 到图片URL。
+    """
+    if not student_secret_codes:
+        return {}
+
+    import os
+    img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
+    
+    db = _get_db()
+    # 创建参数占位符, e.g., (?, ?, ?)
+    placeholders = ",".join("?" for _ in student_secret_codes)
+    query = f"""
+        SELECT
+            s.secret_code,
+            e.img_root_path,
+            i.img_path
+        FROM
+            images AS i
+        JOIN
+            students AS s ON i.student_id = s.id
+        JOIN
+            exams AS e ON i.exam_id = e.exam_id
+        WHERE
+            i.exam_id = ? AND i.question_id = ? AND s.secret_code IN ({placeholders})
+    """
+    params = [exam_id, question_id] + student_secret_codes
+
+    try:
+        cursor = db.conn.cursor()
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+
+        url_map = {}
+        for row in rows:
+            secret_code, img_root_path, img_path = row
+            if img_root_path and img_path:
+                full_path = str(Path(img_root_path) / img_path)
+                # 构建URL
+                relative_path = full_path.replace("/data/lzx", "/static", 1)
+                url_map[secret_code] = f"{img_base}{relative_path}"
+        
+        return url_map
+    except Exception as e:
+        logger.error(f"批量获取图片URL失败 (exam_id={exam_id}, q_id={question_id}): {e}", exc_info=True)
+        return {}
+    finally:
+        db.close()
+
+
 def batch_get_student_question_image(
     exam_id: str, question_id: int, student_ids: List[int]
 ) -> Dict[int, str]:
@@ -219,7 +281,7 @@ def get_student_original_image(exam_id: str, secret_code: str) -> str | None:
         db.close()
 
 
-def get_unrecognized_images(exam_id: str) -> List[Dict]:
+def get_unrecognized_images(exam_id: str, question_id: Optional[int] = None) -> List[Dict]:
     """
     查询指定考试中未识别的图片路径列表。
     
@@ -229,6 +291,7 @@ def get_unrecognized_images(exam_id: str) -> List[Dict]:
     
     Args:
         exam_id: 考试ID
+        question_id: 可选的题目ID筛选参数，如果提供则只查询该题目的未识别图片
         
     Returns:
         包含未识别图片信息的字典列表，每个字典包含：
@@ -239,10 +302,12 @@ def get_unrecognized_images(exam_id: str) -> List[Dict]:
         - full_path: 图片完整路径
         - question_type: 题目类型
     """
-    logger.debug(f"开始查询考试 '{exam_id}' 中未识别的图片")
+    logger.debug(f"开始查询考试 '{exam_id}' 中未识别的图片，题目ID筛选: {question_id}")
     
     db = _get_db()
-    query = """
+    
+    # 构建基础查询语句
+    base_query = """
         SELECT 
             i.id,
             i.exam_id,
@@ -260,12 +325,19 @@ def get_unrecognized_images(exam_id: str) -> List[Dict]:
         WHERE i.exam_id = ? 
             AND i.img_type = 'answer'
             AND (r.recognized_text IS NULL OR r.recognized_text = '')
-        ORDER BY i.student_id, i.question_id
     """
+    
+    # 根据是否有question_id筛选条件构建完整查询
+    if question_id is not None:
+        query = base_query + " AND i.question_id = ? ORDER BY i.student_id, i.question_id"
+        params = (exam_id, question_id)
+    else:
+        query = base_query + " ORDER BY i.student_id, i.question_id"
+        params = (exam_id,)
     
     try:
         cursor = db.conn.cursor()
-        cursor.execute(query, (exam_id,))
+        cursor.execute(query, params)
         rows = cursor.fetchall()
         
         results = []
@@ -438,4 +510,4 @@ def _insert_image_record(
             question_id,
             img_path,
         ),
-    ) 
+    )

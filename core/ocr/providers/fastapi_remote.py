@@ -12,11 +12,10 @@ import httpx
 from PIL import Image
 
 from ..base import BaseOCRRecognizer
-from utils.image_utils import image_to_base64
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_TIMEOUT = 60  # 秒
+_DEFAULT_TIMEOUT = int(os.getenv("REMOTE_OCR_TIMEOUT", "60"))
 
 
 class FastAPIRemoteRecognizer(BaseOCRRecognizer):
@@ -37,30 +36,48 @@ class FastAPIRemoteRecognizer(BaseOCRRecognizer):
     # ------------------------------
     def _client_or_create(self) -> httpx.Client:
         if not self._client:
-            self._client = httpx.Client(timeout=self.timeout)
+            self._client = httpx.Client(timeout=self.timeout, http2=True)
         return self._client
 
     # ------------------------------
     # 公共接口
     # ------------------------------
     def recognize(self, image: Image.Image, prompt: str = "", **kwargs) -> str:  # noqa: D401
-        """发送 POST multipart/form-data 到 /ocr。"""
-        # FastAPI 后端期望字段：file, exam_id, student_id, question_id, mode, question_type
-        # 这里只聚焦纯识别功能，不要求写库，所以 exam_id 等给默认占位值。
-        img_b64 = image_to_base64(image)
-        data = {
-            "exam_id": "tmp",
-            "student_id": 0,
-            "question_id": 0,
-            "mode": "local",  # 让后端选择 GPU 本地识别器
-            "question_type": kwargs.get("question_type", "subjective"),
-            "image_b64": img_b64,
+        """保持接口兼容，但不再使用图片直传。建议使用 recognize_by_ids。"""
+        raise NotImplementedError("FastAPIRemoteRecognizer 不支持图片直传，请使用 recognize_by_ids。")
+
+    def recognize_by_ids(self, exam_id: str, student_id: int, question_id: int, *, question_type: str | None = None) -> str:
+        url = f"{self.base_url.rstrip('/')}/ocr/by_ids"
+        payload = {
+            "exam_id": exam_id,
+            "student_id": int(student_id),
+            "question_id": int(question_id),
+            "question_type": question_type,
         }
-        url = f"{self.base_url.rstrip('/')}/ocr/"
         try:
-            resp = self._client_or_create().post(url, data=data)
+            resp = self._client_or_create().post(url, json=payload)
             resp.raise_for_status()
-            return resp.json().get("text", "")
+            body = resp.json()
+            if isinstance(body, dict) and "data" in body:
+                return body["data"].get("text", "")
+            return ""
         except Exception as exc:
-            logger.error("远程 OCR 调用失败: %s", exc, exc_info=True)
-            return f"[Remote OCR Error] {exc}" 
+            logger.error("远程 OCR by_ids 失败: %s", exc, exc_info=True)
+            return f"[Remote OCR Error] {exc}"
+
+    def recognize_batch_by_exam(self, exam_id: str) -> list[dict]:
+        url = f"{self.base_url.rstrip('/')}/ocr/batch_by_exam"
+        payload = {"exam_id": exam_id}
+        try:
+            resp = self._client_or_create().post(url, json=payload)
+            resp.raise_for_status()
+            body = resp.json()
+            data = body.get("data") if isinstance(body, dict) else None
+            if isinstance(data, dict):
+                return data.get("results", [])
+            else:
+                logger.warning("OCR batch_by_exam 返回非预期 data: %s", data)
+                return []
+        except Exception as exc:
+            logger.error("远程 OCR batch_by_exam 失败: %s", exc, exc_info=True)
+            return []

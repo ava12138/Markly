@@ -12,7 +12,7 @@ from pathlib import Path
 import streamlit as st
 
 from schemas import ExamPaper, Question
-from services import SessionManager, ExamService, RecognitionService, GradingService, AuthManager, ResultService
+from services import SessionManager, ExamService, RecognitionService, GradingService, AuthManager, ResultService, StatsService
 from utils.text_utils import latex_formatter
 
 from .base_components import BaseUIComponents
@@ -194,7 +194,12 @@ class GradingUIComponents(BaseUIComponents):
         col_img, col_ocr, col_preview = st.columns([1, 1, 1])
         with col_img:
             with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
-                GradingUIComponents._display_question_images(question, student, image_url=st.session_state.get(f"img_url_{student['id']}_{question.id}"))
+                # 统一读取会话中的图片URL键为 image_url_{student_id}_{question_id}
+                GradingUIComponents._display_question_images(
+                    question,
+                    student,
+                    image_url=st.session_state.get(f"image_url_{student['id']}_{question.id}")
+                )
         with col_ocr:
             with st.container(height=st.session_state.ui_config.ocr_result_height, border=True):
                 edited_text = GradingUIComponents._display_ocr_results(question, student, key_prefix=key_prefix)
@@ -338,8 +343,10 @@ class GradingUIComponents(BaseUIComponents):
                 if text is not None:
                     session_key = SessionManager.get_editable_ocr_text_key(student['id'], question_id)
                     st.session_state[session_key] = text
+                    # 同步更新 pristine，避免后续 on_change 误判并回滚
+                    st.session_state[f"pristine_{session_key}"] = text
             st.success("批量识别完成！")
-        return results
+            return results
 
     @staticmethod
     def handle_batch_grading(exam_paper: ExamPaper, student: Dict, grader_mode: str, user_id: int = None):
@@ -486,6 +493,11 @@ class GradingUIComponents(BaseUIComponents):
                     exam_id=exam_paper.id, student_id=student_id, question_id=question_id
                 )
                 text = result_data.get("text")
+                logger.info(f"OCR 识别结果: {text}")
+                # 同步更新图片URL到会话缓存，优先使用后端返回的image_url
+                image_url = result_data.get("image_url")
+                if image_url:
+                    st.session_state[f"image_url_{student_id}_{question_id}"] = image_url
                 if text is not None:
                     RecognitionService.save_ocr_result(
                         exam_id=exam_paper.id, student_id=student_id, question_id=question_id, text=text, user_id=user_id
@@ -639,10 +651,29 @@ class GradingUIComponents(BaseUIComponents):
 
     @staticmethod
     def _display_content_preview(text: str):
-        """显示格式化后的内容预览。"""
+        """
+        显示格式化后的内容预览，针对LaTeX格式优化行间距显示。
+        
+        Args:
+            text: 要显示的文本内容，通常包含LaTeX格式
+        """
         st.markdown("**内容预览**")
         if text and text.strip():
-            st.markdown(text)
+            # 处理LaTeX文本的行间距问题
+            # 将单个换行符替换为双换行符，确保markdown正确显示行间距
+            formatted_text = text.replace('\n', '\n\n')
+            
+            # 检查是否包含LaTeX数学公式
+            if '$' in text or '\\' in text:
+                # 对于包含LaTeX的内容，使用优化渲染
+                try:
+                    st.markdown(formatted_text, unsafe_allow_html=False)
+                except Exception:
+                    # 如果LaTeX渲染失败，回退到普通文本显示
+                    st.text(text)
+            else:
+                # 普通文本直接显示
+                st.markdown(formatted_text)
         else:
             st.info("暂无内容")
 
@@ -801,24 +832,73 @@ class GradingUIComponents(BaseUIComponents):
         """当用户选择新题目或新试卷时，加载或重新加载数据"""
         mode_state = st.session_state.grading_by_question_mode
         
-        # 增强的加载条件：试卷或题目已更改，或数据尚未加载
-        should_load = (
-            mode_state.get("current_exam_id_loaded_for") != exam_id or
-            mode_state.get("current_question_id_loaded_for") != question_id
-        )
+        # 获取分数与文本筛选参数
+        score_filter = mode_state.get("score_filter")
+        text_filter = mode_state.get("text_filter")
+        # 增强的加载条件：试卷或题目已更改，或数据尚未加载，或分数筛选条件改变
+        # 使用新的支持进度恢复的数据加载方法
+        GradingUIComponents._load_answers_for_question(exam_id, question_id, score_filter, text_filter)
 
-        if should_load:
-            with st.spinner(f"正在加载题目 {question_id} 的答卷..."):
+
+    @staticmethod
+    def _load_answers_for_question(exam_id: str, question_id: int, score_filter: Optional[float] = None, text_filter: Optional[str] = None):
+        """
+        为指定题目加载答案数据，支持进度恢复
+        
+        Args:
+            exam_id: 试卷ID
+            question_id: 题目ID
+            score_filter: 分数筛选条件
+            text_filter: 文本筛选条件
+        """
+        mode_state = st.session_state.grading_by_question_mode
+        
+        # 检查是否需要重新加载数据
+        need_reload = (
+            mode_state.get("current_exam_id_loaded_for") != exam_id or
+            mode_state.get("current_question_id_loaded_for") != question_id or
+            mode_state.get("last_score_filter") != score_filter or
+            mode_state.get("last_text_filter") != text_filter
+        )
+        
+        if need_reload:
+            # 尝试恢复进度
+            from services.session_service import SessionManager
+            progress_restored = SessionManager.restore_grading_progress(exam_id, question_id, score_filter, text_filter)
+            
+            # 确定起始页码
+            start_page = mode_state.get("current_page_num", 1) if progress_restored else 1
+            
+            with st.spinner("正在加载题目数据..."):
                 try:
-                    response = ResultService.get_results_by_questions(exam_id, question_id, page=1, page_size=50)
+                    # 构造统一的参数字典并调用一次接口
+                    params = {
+                        "page": start_page,
+                        "page_size": 50
+                    }
+                    if score_filter is not None:
+                        params["score"] = score_filter
+                    if text_filter:
+                        params["text_filter"] = text_filter
+                    response = ResultService.get_results_by_questions(
+                        exam_id,
+                        question_id,
+                        **params
+                    )
+
                     mode_state["answers_data"] = response.get("answers", [])
                     mode_state["pagination_info"] = response.get("pagination", {})
-                    # 记录当前已加载的数据对应的试卷和题目
                     mode_state["current_exam_id_loaded_for"] = exam_id
                     mode_state["current_question_id_loaded_for"] = question_id
-                    mode_state["current_answer_index"] = 0
-                    mode_state["current_page_num"] = 1
+                    mode_state["last_score_filter"] = score_filter
+                    mode_state["last_text_filter"] = text_filter
                     mode_state["total_pages"] = response.get("pagination", {}).get("total_pages", 0)
+                    
+                    # 如果没有恢复进度，则重置到第一个答案
+                    if not progress_restored:
+                        mode_state["current_answer_index"] = 0
+                        mode_state["current_page_num"] = 1
+                    
                     st.rerun()
                 except Exception as e:
                     st.error(f"加载题目数据失败: {e}")
@@ -826,11 +906,14 @@ class GradingUIComponents(BaseUIComponents):
                     mode_state["pagination_info"] = {}
                     mode_state["current_exam_id_loaded_for"] = exam_id
                     mode_state["current_question_id_loaded_for"] = question_id
+                    mode_state["last_score_filter"] = score_filter
 
 
     @staticmethod
     def _display_navigation_controls():
-        """显示上一份/下一份导航按钮和进度"""
+        """显示上一份/下一份导航按钮和进度，支持键盘方向键导航"""
+        import streamlit.components.v1 as components
+        
         mode_state = st.session_state.grading_by_question_mode
         current_index = mode_state["current_answer_index"]
         total_in_page = len(mode_state["answers_data"])
@@ -844,19 +927,150 @@ class GradingUIComponents(BaseUIComponents):
         page_size = mode_state.get("pagination_info", {}).get("page_size", 50)
         global_index = (current_page - 1) * page_size + current_index + 1
 
+        # 保存当前进度
+        exam_id = mode_state.get("current_exam_id_loaded_for")
+        question_id = mode_state.get("current_question_id_loaded_for")
+        score_filter = mode_state.get("score_filter")
+        text_filter = mode_state.get("text_filter")
+        
+        if exam_id and question_id:
+            from services.session_service import SessionManager
+            SessionManager.save_grading_progress(
+                exam_id=exam_id,
+                question_id=question_id,
+                page_num=current_page,
+                answer_index=current_index,
+                score_filter=score_filter,
+                text_filter=text_filter
+            )
+
+        # 添加键盘事件监听器
+        keyboard_js = """
+        <script>
+        // 移除之前的事件监听器（如果存在）
+        if (window.gradingKeyboardHandler) {
+            document.removeEventListener('keydown', window.gradingKeyboardHandler);
+        }
+        
+        // 定义键盘事件处理函数
+        window.gradingKeyboardHandler = function(event) {
+            // 只在没有输入框获得焦点时响应键盘事件
+            if (document.activeElement.tagName === 'INPUT' || 
+                document.activeElement.tagName === 'TEXTAREA' ||
+                document.activeElement.contentEditable === 'true') {
+                return;
+            }
+            
+            if (event.key === 'ArrowLeft') {
+                event.preventDefault();
+                // 设置session state标记，触发重新运行
+                if (window.parent && window.parent.document) {
+                    // 尝试触发按钮点击
+                    const buttons = window.parent.document.querySelectorAll('button');
+                    for (let btn of buttons) {
+                        if (btn.textContent.includes('⬅️ 上一条') && !btn.disabled) {
+                            btn.click();
+                            break;
+                        }
+                    }
+                }
+            } else if (event.key === 'ArrowRight') {
+                event.preventDefault();
+                // 设置session state标记，触发重新运行
+                if (window.parent && window.parent.document) {
+                    // 尝试触发按钮点击
+                    const buttons = window.parent.document.querySelectorAll('button');
+                    for (let btn of buttons) {
+                        if (btn.textContent.includes('下一条 ➡️') && !btn.disabled) {
+                            btn.click();
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        
+        // 添加事件监听器到document和父窗口
+        document.addEventListener('keydown', window.gradingKeyboardHandler);
+        
+        // 尝试在父窗口添加监听器
+        try {
+            if (window.parent && window.parent.document && window.parent !== window) {
+                window.parent.document.addEventListener('keydown', window.gradingKeyboardHandler);
+            }
+        } catch(e) {
+            console.log('Cannot access parent document due to CORS policy');
+        }
+        
+        // 设置焦点到iframe以确保能接收键盘事件
+        window.focus();
+        </script>
+        """
+        
+        # 渲染键盘监听器（隐藏的组件）
+        components.html(keyboard_js, height=0)
+
+        # 创建导航控制区域 - 三列布局：上一条 | 进度+跳转(居中) | 下一条
         col1, col2, col3 = st.columns([1, 2, 1])
+        
         with col1:
-            if st.button("⬅️ 上一份", use_container_width=True, disabled=(current_index == 0 and current_page == 1)):
+            # 使用容器来实现垂直居中
+            st.html("<div style='height: 60px; display: flex; align-items: center;'>")
+            prev_disabled = (current_index == 0 and current_page == 1)
+            if st.button("⬅️ 上一条", use_container_width=True, disabled=prev_disabled, key="nav_prev_btn"):
                 GradingUIComponents._navigate_to_previous()
+            st.html("</div>")
+        
         with col2:
-            st.markdown(f"<div style='text-align: center; margin-top: 8px;'>进度: {global_index} / {total_records}</div>", unsafe_allow_html=True)
+            # 跳转功能 - 使用与输入框相同的列宽比例
+            jump_col1, jump_col2, jump_col3 = st.columns([0.5, 3, 0.5])
+            with jump_col2:
+                # 进度显示 - 调整宽度与下面的输入框匹配
+                st.html(
+                    f"""
+                    <div style='
+                        text-align: center; 
+                        font-size: 16px; 
+                        font-weight: bold; 
+                        color: #1f77b4; 
+                        background-color: #f0f8ff; 
+                        padding: 6px 12px; 
+                        border-radius: 6px; 
+                        border: 2px solid #1f77b4; 
+                        margin-bottom: 8px;
+                        width: 100%;
+                        box-sizing: border-box;
+                    '>
+                        进度: {global_index} / {total_records} 
+                    </div>
+                    """
+                )
+                
+                target_index = st.number_input(
+                    "跳转到",
+                    min_value=1,
+                    max_value=total_records,
+                    value=global_index,
+                    step=1,
+                    key="jump_to_index",
+                    help="输入要跳转到的答卷序号",
+                    label_visibility="collapsed"
+                )
+                
+                if st.button("跳转", use_container_width=True, key="nav_jump_btn"):
+                    GradingUIComponents._jump_to_index(target_index)
+        
         with col3:
-            if st.button("下一份 ➡️", use_container_width=True, disabled=(global_index >= total_records)):
+            # 使用容器来实现垂直居中
+            st.html("<div style='height: 60px; display: flex; align-items: center;'>")
+            next_disabled = (current_index == total_in_page - 1 and current_page * page_size >= total_records)
+            if st.button("下一条 ➡️", use_container_width=True, disabled=next_disabled, key="nav_next_btn"):
                 GradingUIComponents._navigate_to_next()
+            st.html("</div>")
 
     @staticmethod
     def _navigate_to_previous():
-        """处理“上一份”按钮逻辑"""
+        """处理"上一条"按钮逻辑"""
         mode_state = st.session_state.grading_by_question_mode
         
         if mode_state["current_answer_index"] > 0:
@@ -866,9 +1080,27 @@ class GradingUIComponents(BaseUIComponents):
             prev_page = mode_state["current_page_num"] - 1
             if prev_page > 0:
                 with st.spinner("正在加载上一页..."):
+                    # 获取筛选参数
+                    score_filter = mode_state.get("score_filter")
+                    text_filter = mode_state.get("text_filter")
+
+                    # 构造统一的参数字典
+                    params = {
+                        "page": prev_page,
+                        "page_size": 50
+                    }
+                    if score_filter is not None:
+                        params["score"] = score_filter
+                    if text_filter:
+                        params["text_filter"] = text_filter
+
+                    # 统一调用一次接口
                     response = ResultService.get_results_by_questions(
-                        mode_state["current_exam_id"], mode_state["current_question_id"], page=prev_page, page_size=50
+                        mode_state["current_exam_id_loaded_for"],
+                        mode_state["current_question_id_loaded_for"],
+                        **params
                     )
+                    
                     mode_state["answers_data"] = response.get("answers", [])
                     mode_state["pagination_info"] = response.get("pagination", {})
                     mode_state["current_page_num"] = prev_page
@@ -877,7 +1109,7 @@ class GradingUIComponents(BaseUIComponents):
 
     @staticmethod
     def _navigate_to_next():
-        """处理“下一份”按钮逻辑"""
+        """处理"下一条"按钮逻辑"""
         mode_state = st.session_state.grading_by_question_mode
         
         if mode_state["current_answer_index"] < len(mode_state["answers_data"]) - 1:
@@ -887,14 +1119,95 @@ class GradingUIComponents(BaseUIComponents):
             next_page = mode_state["current_page_num"] + 1
             if next_page <= mode_state["total_pages"]:
                 with st.spinner("正在加载下一页..."):
+                    # 获取筛选参数
+                    score_filter = mode_state.get("score_filter")
+                    text_filter = mode_state.get("text_filter")
+
+                    # 构造统一的参数字典
+                    params = {
+                        "page": next_page,
+                        "page_size": 50
+                    }
+                    if score_filter is not None:
+                        params["score"] = score_filter
+                    if text_filter:
+                        params["text_filter"] = text_filter
+
+                    # 统一调用一次接口
                     response = ResultService.get_results_by_questions(
-                        mode_state["current_exam_id"], mode_state["current_question_id"], page=next_page, page_size=50
+                        mode_state["current_exam_id_loaded_for"],
+                        mode_state["current_question_id_loaded_for"],
+                        **params
                     )
+                    
                     mode_state["answers_data"] = response.get("answers", [])
                     mode_state["pagination_info"] = response.get("pagination", {})
                     mode_state["current_page_num"] = next_page
                     mode_state["current_answer_index"] = 0
         st.rerun()
+
+    @staticmethod
+    def _jump_to_index(target_global_index: int):
+        """
+        跳转到指定的全局索引位置
+        
+        Args:
+            target_global_index: 目标全局索引（从1开始）
+        """
+        mode_state = st.session_state.grading_by_question_mode
+        total_records = mode_state.get("pagination_info", {}).get("total_records", 0)
+        page_size = mode_state.get("pagination_info", {}).get("page_size", 50)
+        
+        if target_global_index < 1 or target_global_index > total_records:
+            st.error(f"跳转索引超出范围: {target_global_index}，有效范围: 1-{total_records}")
+            return
+        
+        # 计算目标页码和页内索引
+        target_page = ((target_global_index - 1) // page_size) + 1
+        target_index_in_page = (target_global_index - 1) % page_size
+        
+        current_page = mode_state["current_page_num"]
+        
+        # 如果需要切换页面，先加载目标页面
+        if target_page != current_page:
+            with st.spinner(f"正在跳转到第{target_page}页..."):
+                # 获取筛选参数
+                score_filter = mode_state.get("score_filter")
+                text_filter = mode_state.get("text_filter")
+                
+                try:
+                    # 构造统一的参数字典
+                    params = {
+                        "page": target_page,
+                        "page_size": page_size
+                    }
+                    if score_filter is not None:
+                        params["score"] = score_filter
+                    if text_filter:
+                        params["text_filter"] = text_filter
+
+                    # 统一调用一次接口
+                    response = ResultService.get_results_by_questions(
+                        mode_state["current_exam_id_loaded_for"], 
+                        mode_state["current_question_id_loaded_for"], 
+                        **params
+                    )
+                    
+                    mode_state["answers_data"] = response.get("answers", [])
+                    mode_state["pagination_info"] = response.get("pagination", {})
+                    mode_state["current_page_num"] = target_page
+                    
+                except Exception as e:
+                    st.error(f"跳转失败: {e}")
+                    return
+        
+        # 设置页内索引
+        if target_index_in_page < len(mode_state["answers_data"]):
+            mode_state["current_answer_index"] = target_index_in_page
+            st.success(f"已跳转到第 {target_global_index} 份答卷")
+            st.rerun()
+        else:
+            st.error(f"目标页面数据不足，无法跳转到索引 {target_index_in_page}")
 
     @staticmethod
     def _display_question_footer_with_actions(
@@ -941,3 +1254,200 @@ class GradingUIComponents(BaseUIComponents):
             else:
                 # 留白以对齐
                 pass
+
+    @staticmethod
+    def display_manual_grading_sidebar():
+        """人工阅卷侧边栏：按分数清理控件"""
+        st.sidebar.subheader("🗑️ 按分数清理")
+        mode_state = st.session_state.get("grading_by_question_mode", {})
+        exam_id = st.session_state.get("selected_exam_id")
+        question_id = mode_state.get("current_question_id_loaded_for")
+        score_filter = mode_state.get("score_filter")
+
+        clear_recognition = st.sidebar.checkbox(
+            "同时清除识别内容",
+            key="sidebar_clear_recognition",
+            value=False,
+            help="勾选后将同时清除OCR识别内容，不勾选则只清除评分"
+        )
+
+        disabled = False
+        help_text = "清理当前题号下等于筛选分数的评分/识别内容"
+        if not exam_id:
+            disabled = True
+            help_text += "（请先选择试卷）"
+        elif not question_id:
+            disabled = True
+            help_text += "（请先选择题目）"
+        elif score_filter is None:
+            disabled = True
+            help_text += "（请先设置分数筛选）"
+
+        if st.sidebar.button(
+            "按分数清理",
+            key="sidebar_clear_by_score_btn",
+            use_container_width=True,
+            disabled=disabled,
+            help=help_text
+        ):
+            GradingUIComponents._handle_clear_by_score(exam_id, int(question_id), float(score_filter), clear_recognition)
+
+    @staticmethod
+    def _handle_clear_by_score(exam_id: str, question_id: int, score: float, clear_recognition: bool = False):
+        """处理“按分数清理”按钮点击事件"""
+        if score is None:
+            st.warning("请先在页面上设置分数筛选后再进行清理。")
+            return
+        try:
+            with st.spinner("正在按分数清理..."):
+                result = StatsService.clear_by_question_and_score(exam_id, question_id, score, clear_recognition)
+                affected_count = result.get("affected_count", 0)
+                clear_type = "识别内容和评分" if clear_recognition else "评分"
+                st.success(f"✅ 已清理 {affected_count} 条记录的{clear_type}（题号 {question_id}，分数 {score}）")
+                st.rerun()
+        except Exception as e:
+            logger.error(f"按分数清理失败: {e}")
+            st.error(f"❌ 清理失败: {e}")
+            st.rerun()
+            st.rerun()
+
+    # ------------------------------------------------------------------
+    # 质检审核相关UI组件
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def display_quality_inspection_sidebar(selected_paper):
+        """
+        质检审核页面的侧边栏，用于筛选需要审核的学生
+        
+        Args:
+            selected_paper: 选中的试卷对象
+            
+        Returns:
+            Tuple[Optional[str], List[int], List[int], List[str]]: 
+            (对比类型, 对比标志列表, 题目ID列表, 学生密号列表)
+        """
+        st.sidebar.subheader("🔍 质检筛选条件")
+        
+        # 对比类型选择
+        comparison_type = st.sidebar.selectbox(
+            "对比类型",
+            options=["total", "item"],
+            format_func=lambda x: "总分对比" if x == "total" else "单题对比",
+            key="quality_comparison_type"
+        )
+        
+        # 对比标志选择（使用正确的数值类别）
+        compare_flags = st.sidebar.multiselect(
+            "筛选标志",
+            options=[0, 1, 2, 3],
+            format_func=lambda x: {
+                0: "不一致",
+                1: "一致", 
+                2: "阈值内",
+                3: "异常"
+            }.get(x, str(x)),
+            default=[0],  # 默认选择不一致
+            key="quality_compare_flags"
+        )
+        
+        # 题目选择（仅在单题对比时显示，使用selectbox）
+        question_ids = []
+        if comparison_type == "item" and selected_paper and selected_paper.questions:
+            questions = sorted(selected_paper.questions, key=lambda q: q.id)
+            question_options = {q.id: f"题目 {q.id}" for q in questions}
+            
+            selected_question_ids = st.sidebar.multiselect(
+                "选择题目",
+                options=list(question_options.keys()),
+                format_func=lambda q_id: question_options[q_id],
+                key="quality_question_ids"
+            )
+            question_ids = selected_question_ids
+        
+        # 学生密号筛选（改为单个输入框）
+        secret_codes = []
+        secret_input = st.sidebar.text_input(
+            "学生密号（多个用逗号分隔）",
+            placeholder="例如: 001,002,003",
+            key="quality_secret_codes"
+        )
+        if secret_input.strip():
+            secret_codes = [x.strip() for x in secret_input.split(",") if x.strip()]
+        
+        return comparison_type, compare_flags, question_ids, secret_codes
+
+    @staticmethod
+    def display_quality_inspection_student_selector(exam_id: str, comparison_type: str, 
+                                                   compare_flags: List[int], question_ids: List[int], 
+                                                   secret_codes: List[str]):
+        """
+        质检审核页面的学生选择器，基于质检条件筛选学生
+        
+        Args:
+            exam_id: 考试ID
+            comparison_type: 对比类型
+            compare_flags: 对比标志列表（数值类型）
+            question_ids: 题目ID列表
+            secret_codes: 学生密号列表
+        """
+        if not compare_flags:
+            st.sidebar.warning("请选择至少一个筛选标志")
+            return
+        
+        # 获取质检对比数据
+        try:
+            result = ResultService.get_results_by_comparison(
+                exam_id=exam_id,
+                comparison_type=comparison_type,
+                compare_flags=compare_flags,
+                question_ids=question_ids,
+                secret_codes=secret_codes,
+                page=1,
+                page_size=100  # 获取更多数据用于选择
+            )
+            
+            if not result or not result.get("students"):
+                st.sidebar.info("未找到符合条件的学生")
+                return
+            
+            students = result["students"]
+            
+            # 构建学生选择器
+            student_options = {}
+            for student in students:
+                flags_str = ", ".join(student.get('comparison_flags', []))
+                display_name = f"{student['secret_code']} ({flags_str})"
+                student_options[student['id']] = {
+                    'display_name': display_name,
+                    'secret_code': student['secret_code'],
+                    'data': student
+                }
+            
+            if student_options:
+                current_student = SessionManager.get_current_student()
+                current_id = current_student.get('id') if current_student else None
+                default_index = 0
+                
+                student_ids = list(student_options.keys())
+                if current_id in student_ids:
+                    default_index = student_ids.index(current_id)
+                
+                selected_id = st.sidebar.selectbox(
+                    f"质检学生 ({len(students)} 个)",
+                    options=student_ids,
+                    format_func=lambda sid: student_options[sid]['display_name'],
+                    index=default_index,
+                    key="quality_student_selector"
+                )
+                
+                if selected_id and (not current_student or current_student['id'] != selected_id):
+                    selected_student = student_options[selected_id]['data']
+                    SessionManager.set_current_student(selected_student)
+                    logger.info(f"质检审核切换到学生: ID={selected_id}, SecretCode={selected_student['secret_code']}")
+                    SessionManager.load_student_results_to_state(exam_id, selected_id)
+                    st.rerun()
+                    
+        except Exception as e:
+            logger.error(f"获取质检对比数据失败: {e}")
+            st.sidebar.error(f"加载数据失败: {e}")

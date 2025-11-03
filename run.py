@@ -36,18 +36,18 @@ def find_free_port(start_port=8501, max_ports=50):
         except (OSError, socket.timeout):
             # 端口被占用或超时，继续尝试下一个
             continue
-    print(f"❌ 在范围 {start_port}-{start_port+max_ports} 内未找到可用端口。")
+    print(f" 在范围 {start_port}-{start_port+max_ports} 内未找到可用端口。")
     return None
 
 def run_app():
     """启动应用"""
-    print("\n🚀 启动成人高考智慧阅卷系统...")
+    print("\n 启动成人高考智慧阅卷系统...")
 
     # 动态选择端口
-    print("🔍 正在为您寻找可用端口...")
+    print(" 正在为您寻找可用端口...")
     port = find_free_port()
     if port is None:
-        print("❌ 启动失败：未找到可用端口。")
+        print(" 启动失败：未找到可用端口。")
         return
 
     print(f"✅ 将使用端口 {port}。")
@@ -57,16 +57,16 @@ def run_app():
         # 使用 os.chdir 确保streamlit在正确的项目根目录运行
         os.chdir(project_root)
 
-        print("\n🎉 系统准备就绪！")
-        print("📱 您可以通过浏览器访问系统。")
-        print(f"🌐 本机访问: http://localhost:{port}")
+        print("\n 系统准备就绪！")
+        print(" 您可以通过浏览器访问系统。")
+        print(f" 本机访问: http://localhost:{port}")
         # 获取本机IP
         try:
             hostname = socket.gethostname()
             ip_address = socket.gethostbyname(hostname)
             print(f" LAN 访问: http://{ip_address}:{port}")
         except socket.gaierror:
-             print("⚠️ 无法获取局域网IP，请手动查询。")
+             print(" 无法获取局域网IP，请手动查询。")
         print("-" * 50)
 
         command = [
@@ -83,12 +83,12 @@ def run_app():
         subprocess.run(command, check=True)
 
     except Exception as e:
-        print(f"❌ 启动失败: {e}")
+        print(f" 启动失败: {e}")
 
 def main():
     """主函数"""
     print("=" * 50)
-    print("🎓 成人高考智慧阅卷系统")
+    print(" 成人高考智慧阅卷系统")
     print("=" * 50)
 
     # 启动应用

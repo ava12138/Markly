@@ -26,7 +26,8 @@ from backend.schemas import (
     BaseResponse,
     ErrorResponse,
     create_data_response,
-    create_error_response_pydantic
+    create_error_response_pydantic,
+    QualityComparisonFilters
 )
 from backend.error_codes import ErrorCodes, ErrorMessages
 from schemas import User, OcrResult
@@ -44,17 +45,27 @@ async def get_results_by_question_endpoint(
     exam_id: str, 
     question_id: int, 
     page: int = 1, 
-    page_size: int = 50
+    page_size: int = 50,
+    score: Optional[float] = None,
+    text_filter: Optional[str] = None
 ):
     """
     分页获取单个题目的所有学生作答情况，用于按题阅卷。
+    
+    Args:
+        exam_id: 考试ID
+        question_id: 题目ID
+        page: 页码，从1开始
+        page_size: 每页数量
+        score: 可选的分数筛选条件，如果提供则只返回该分数的结果
+        text_filter: 可选的识别文本模糊筛选，按 recognized_text 进行 LIKE 匹配
     """
     import math
     import os
     from core.image_manager import ImageManager
 
     # 1. 从数据库获取分页数据和总数
-    results, total_records = get_results_by_question(exam_id, question_id, page, page_size)
+    results, total_records = get_results_by_question(exam_id, question_id, page, page_size, score, text_filter)
 
     if not results:
         # 即使没有结果，也返回正确的分页结构
@@ -114,14 +125,12 @@ async def get_results_by_question_endpoint(
         total_pages=total_pages
     )
 
-    # 6. 构建完整响应
     response_data = QuestionGradingResponse(
         exam_id=exam_id,
         question_id=question_id,
         pagination=pagination,
         answers=answer_results
     )
-    
     return create_data_response(response_data)
 
 @router.get("/{exam_id}/students/{student_id}", response_model=BaseResponse, summary="获取学生所有题目结果")
@@ -374,4 +383,59 @@ async def get_student_manual_score(exam_id: str, secret_code: str, question_id: 
     except Exception as e:
         logger.error(f"获取学生人工分数失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取人工分数失败: {str(e)}")
+
+
+@router.post("/by-comparison/{exam_id}", response_model=BaseResponse, summary="根据质检对比结果获取学生信息")
+async def get_results_by_comparison(
+    exam_id: str,
+    filters: QualityComparisonFilters = Body(..., description="质检对比筛选条件"),
+    page: int = Body(1, ge=1, description="页码，从1开始"),
+    page_size: int = Body(20, ge=1, le=100, description="每页条数"),
+    current_user: User = Depends(require_authenticated_user)
+):
+    """
+    根据质检对比结果获取学生基本信息，用于质检审核页面
+    详细的OCR文本、评分、图片等信息通过get_and_cache_single_result按需获取
+    
+    Args:
+        exam_id: 考试ID
+        filters: 质检对比筛选条件（类别、题号等）
+        page: 页码
+        page_size: 每页条数
+        current_user: 当前登录用户
+        
+    Returns:
+        符合质检对比条件的学生基本信息列表
+    """
+    logger.info(f"用户 {current_user.username} 请求试卷 {exam_id} 的质检对比学生信息")
+    
+    try:
+        from db import get_quality_comparison_data_fast
+        
+        # 根据质检对比条件获取学生基本信息
+        comparison_data = get_quality_comparison_data_fast(
+            exam_id=exam_id,
+            comparison_type=filters.comparison_type,
+            compare_flags=filters.compare_flags,
+            question_ids=filters.question_ids,
+            secret_codes=filters.secret_codes,
+            page=page,
+            page_size=page_size,
+            order_by="secret_code",
+            order_desc=False
+        )
+        
+        # 构建响应数据 - 只返回学生基本信息和分页信息
+        response_data = {
+            "students": comparison_data["items"],  # 直接返回质检对比的基本信息
+            "pagination": comparison_data["pagination"],
+            "comparison_filters": filters.dict() if filters else None
+        }
+        
+        logger.info(f"成功获取试卷 {exam_id} 质检对比学生信息，页码={page}, 学生数={len(comparison_data['items'])}")
+        return create_data_response(response_data)
+        
+    except Exception as e:
+        logger.error(f"获取质检对比学生信息失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"获取质检对比学生信息失败: {str(e)}")
 

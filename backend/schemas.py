@@ -73,6 +73,7 @@ class BatchGradeUngradedRequest(BaseModel):
     exam_id: str
     mode: str = "api"
     user_id: Optional[int] = None  # 操作用户ID，用于记录历史
+    question_id: Optional[int] = None  # 可选的题目ID筛选参数
 
 
 class BatchGradeUngradedResponse(BaseModel):
@@ -97,7 +98,19 @@ class BatchRecognitionRequest(BaseModel):
     """批量处理未识别数据的请求模型"""
     exam_id: str
     mode: str = "local"
+    question_id: Optional[int] = None  # 可选的题目ID筛选参数
     user_id: Optional[int] = None  # 操作用户ID，用于记录历史
+
+class UpdateQuestionAnswerRequest(BaseModel):
+    """更新单个题目标准答案的请求模型"""
+    answer: str = Field(..., description="标准答案内容")
+    explanation: Optional[str] = Field(None, description="解析内容（可选）")
+
+class BatchUpdateAnswersRequest(BaseModel):
+    """批量更新题目标准答案的请求模型"""
+    answers: List[Dict[str, Any]] = Field(..., description="答案列表，每个包含question_id、answer和可选的explanation字段")
+    user_id: Optional[int] = None  # 操作用户ID，用于记录历史
+    question_id: Optional[int] = None  # 可选的题目ID筛选参数
 
 
 class RecognitionItem(BaseModel):
@@ -326,7 +339,7 @@ class GradingStatusResponse(BaseModel):
 class QualityComparisonFilters(BaseModel):
     """质量对比筛选条件"""
     comparison_type: Optional[str] = Field(None, description="对比类型: 'total'(总分) | 'item'(逐题) | 'all'(全部)")
-    compare_flags: Optional[List[int]] = Field(None, description="对比结果标志: 0=不一致, 1=一致, 2=阈值内, 3=异常")
+    compare_flags: Optional[List[int]] = Field(None, description="对比结果标志: 0=不一致, 1=一致, 2=阈值内, 3=异常, 4=高质量, 5=奖励分")
     question_ids: Optional[List[int]] = Field(None, description="题目ID列表，仅当comparison_type为'item'时有效")
     secret_codes: Optional[List[str]] = Field(None, description="学生密号列表")
 
@@ -349,7 +362,7 @@ class QualityComparisonItem(BaseModel):
     manual_score: float = Field(..., description="人工评分")
     ai_score: float = Field(..., description="AI评分")
     score_diff: float = Field(..., description="分数差异(绝对值)")
-    compare_flag: int = Field(..., description="对比标志: 0=不一致, 1=一致, 2=阈值内, 3=异常")
+    compare_flag: int = Field(..., description="对比标志: 0=不一致, 1=一致, 2=阈值内, 3=异常, 4=高质量, 5=奖励分")
     threshold: float = Field(..., description="该项的判定阈值")
     absent: Optional[bool] = Field(None, description="是否缺考，仅总分对比时有值")
 

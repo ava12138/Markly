@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, Optional, TYPE_CHECKING
+from typing import Dict, Optional, TYPE_CHECKING, List, Any
 import logging
 import json
 
@@ -20,6 +20,8 @@ __all__ = [
     "list_exam_papers",
     "get_exam_paper",
     "exam_exists",
+    "update_question_answer",
+    "batch_update_question_answers",
 ]
 
 if TYPE_CHECKING:
@@ -169,3 +171,101 @@ def _insert_questions_for_paper(db: DatabaseManager, exam_paper: "ExamPaper") ->
             questions_to_insert
         )
         logger.info(f"成功为试卷 '{exam_paper.id}' 插入 {len(questions_to_insert)} 条题目记录。")
+
+
+def batch_update_question_answers(exam_id: str, answers: List[Dict[str, Any]]) -> int:
+    """
+    批量更新试卷题目的标准答案和解析
+    
+    Args:
+        exam_id: 试卷ID
+        answers: 答案列表，每个包含question_id、answer和可选的explanation字段
+        
+    Returns:
+        成功更新的题目数量
+    """
+    db = _get_db()
+    success_count = 0
+    
+    try:
+        with db.conn:
+            for answer_data in answers:
+                question_id = answer_data.get("question_id")
+                answer = answer_data.get("answer", "")
+                explanation = answer_data.get("explanation")
+                
+                if question_id is None:
+                    logger.warning(f"跳过无效的答案数据: {answer_data}")
+                    continue
+                
+                # 构建动态SQL语句
+                if explanation is not None:
+                    cursor = db.conn.execute(
+                        "UPDATE questions SET standard_answer = ?, explanation = ? WHERE exam_id = ? AND question_id = ?",
+                        (answer, explanation, exam_id, question_id)
+                    )
+                    logger.debug(f"成功更新试卷 {exam_id} 题目 {question_id} 的标准答案和解析")
+                else:
+                    cursor = db.conn.execute(
+                        "UPDATE questions SET standard_answer = ? WHERE exam_id = ? AND question_id = ?",
+                        (answer, exam_id, question_id)
+                    )
+                    logger.debug(f"成功更新试卷 {exam_id} 题目 {question_id} 的标准答案")
+                
+                if cursor.rowcount > 0:
+                    success_count += 1
+                else:
+                    logger.warning(f"题目 {question_id} 在试卷 {exam_id} 中不存在")
+        
+        logger.info(f"批量更新完成，成功更新 {success_count}/{len(answers)} 个题目")
+        return success_count
+        
+    except Exception as e:
+        logger.error(f"批量更新题目答案失败: {e}", exc_info=True)
+        raise
+    finally:
+        db.close()
+
+
+def update_question_answer(exam_id: str, question_id: int, answer: str, explanation: str = None) -> bool:
+    """
+    更新指定题目的标准答案和解析
+    
+    Args:
+        exam_id: 试卷ID
+        question_id: 题目ID
+        answer: 新的标准答案
+        explanation: 新的解析内容（可选）
+        
+    Returns:
+        更新成功返回True，题目不存在返回False
+    """
+    db = _get_db()
+    
+    try:
+        with db.conn:
+            # 构建动态SQL语句
+            if explanation is not None:
+                cursor = db.conn.execute(
+                    "UPDATE questions SET standard_answer = ?, explanation = ? WHERE exam_id = ? AND question_id = ?",
+                    (answer, explanation, exam_id, question_id)
+                )
+                logger.info(f"成功更新试卷 {exam_id} 题目 {question_id} 的标准答案和解析")
+            else:
+                cursor = db.conn.execute(
+                    "UPDATE questions SET standard_answer = ? WHERE exam_id = ? AND question_id = ?",
+                    (answer, exam_id, question_id)
+                )
+                logger.info(f"成功更新试卷 {exam_id} 题目 {question_id} 的标准答案")
+            
+            if cursor.rowcount > 0:
+                return True
+            else:
+                logger.warning(f"题目 {question_id} 在试卷 {exam_id} 中不存在")
+                return False
+                
+    except Exception as e:
+        logger.error(f"更新题目答案失败: {e}", exc_info=True)
+        raise
+    finally:
+        db.close()

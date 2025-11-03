@@ -69,8 +69,15 @@ class ConfigManager:
             if cache_data and 'result' in cache_data:
                 return cache_data['result']
         
+        # 保护FASTAPI_BASE环境变量，避免被.env文件覆盖（支持off_run.py的8089端口设置）
+        original_fastapi_base = os.getenv("FASTAPI_BASE")
+        
         # 重新加载.env文件
         load_dotenv(self.env_file, override=True)
+        
+        # 如果原来有FASTAPI_BASE且与.env中的不同，恢复原值
+        if original_fastapi_base and original_fastapi_base != os.getenv("FASTAPI_BASE"):
+            os.environ["FASTAPI_BASE"] = original_fastapi_base
         
         env_values = {
             "DASHSCOPE_API_KEY": os.getenv("DASHSCOPE_API_KEY"),
@@ -130,4 +137,11 @@ class ConfigManager:
 
     def reload_env_file(self):
         """重新加载.env文件"""
-        load_dotenv(override=True) 
+        # 保护FASTAPI_BASE环境变量，避免被.env文件覆盖（支持off_run.py的8089端口设置）
+        original_fastapi_base = os.getenv("FASTAPI_BASE")
+        
+        load_dotenv(override=True)
+        
+        # 如果原来有FASTAPI_BASE且与.env中的不同，恢复原值
+        if original_fastapi_base and original_fastapi_base != os.getenv("FASTAPI_BASE"):
+            os.environ["FASTAPI_BASE"] = original_fastapi_base

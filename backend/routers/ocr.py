@@ -12,7 +12,7 @@ from PIL import Image
 
 logger = logging.getLogger(__name__)  # 添加logger
 
-from core.ocr import perform_ocr, perform_ocr_batch
+from core.ocr import perform_ocr, perform_ocr_batch, perform_ocr_by_ids, perform_ocr_batch_by_exam
 from core.task_manager import task_manager
 from utils.image_utils import base64_to_bytes
 from schemas import OcrResult
@@ -51,8 +51,8 @@ async def ocr_recognize(req: OCRRequest):
             f"无法解析图片: {exc}"
         )
 
-    internal_mode = "local" if req.mode == "remote" else req.mode
-    text = perform_ocr(image, internal_mode, question_type=req.question_type)
+    mode = os.getenv("OCR_MICROSERVICE_ENABLED", "true").lower() == "true" and "remote" or (req.mode or "local")
+    text = perform_ocr(image, mode, question_type=req.question_type)
     
     elapsed_time = time.time() - start_time
     logger.info(f"单次OCR识别完成，耗时: {elapsed_time:.2f}秒")
@@ -65,7 +65,7 @@ async def ocr_recognize(req: OCRRequest):
     return create_data_response({"text": text})
 
 
-@router.get("/{exam_id}/{student_id}/{question_id}", response_model=BaseResponse, summary="通过ID识别单个题目图片")
+@router.post("/{exam_id}/{student_id}/{question_id}", response_model=BaseResponse, summary="通过ID识别单个题目图片")
 async def ocr_recognize_by_ids(exam_id: str, student_id: int, question_id: int):
     """
     根据考试、学生和题目ID，识别对应的答题卡图片。
@@ -86,9 +86,12 @@ async def ocr_recognize_by_ids(exam_id: str, student_id: int, question_id: int):
         
     # 2. 读取图片并进行OCR
     try:
-        image = Image.open(image_path)
-        # 默认使用本地模式进行识别，未来可作为参数传入
-        text = perform_ocr(image, "local")
+        # 微服务开启则走 remote by_ids，否则本地读取
+        if os.getenv("OCR_MICROSERVICE_ENABLED", "true").lower() == "true":
+            text = perform_ocr_by_ids(exam_id, student_id, question_id, mode="remote")
+        else:
+            image = Image.open(image_path)
+            text = perform_ocr(image, "local")
     except Exception as exc:
         logger.error(f"OCR识别过程中发生错误: {exc}", exc_info=True)
         return create_error_response_pydantic(
@@ -106,6 +109,10 @@ async def ocr_recognize_by_ids(exam_id: str, student_id: int, question_id: int):
     # 构建图片URL
     # 将物理路径替换为URL挂载路径
     image_url = str(image_path).replace("/data/lzx", "/static", 1)
+    # 补全主机前缀，确保前端以完整URL加载图片
+    img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
+    if image_url and image_url.startswith("/static"):
+        image_url = f"{img_base}{image_url}"
     
     elapsed_time = time.time() - start_time
     logger.info(f"ID识别OCR完成，耗时: {elapsed_time:.2f}秒. 图片URL: {image_url}")
@@ -133,7 +140,7 @@ async def batch_ocr_recognition(
     logger.info(f"开始异步批量OCR识别任务: 考试ID={req.exam_id}, 模式={req.mode}")
     
     # 1. 获取未识别数据
-    unrecognized_images = get_unrecognized_images(req.exam_id)
+    unrecognized_images = get_unrecognized_images(req.exam_id, req.question_id)
     if not unrecognized_images:
         logger.error(f"没有找到未识别的图片")
         return create_data_response({
@@ -226,10 +233,10 @@ async def _process_ocr_batch_async(
     try:
         # 启动任务（总数已在创建时设置）
         task_manager.start_task(task_id)
-        
+        start_time = time.time()
         # 配置参数
         BATCH_SIZE = int(os.getenv("OCR_BATCH_SIZE", "8"))
-        TASK_TIMEOUT = 350
+        TASK_TIMEOUT = int(os.getenv("OCR_TASK_TIMEOUT", "600"))
         MAX_RETRIES = 1
         
         # 批量处理
@@ -238,21 +245,10 @@ async def _process_ocr_batch_async(
         success_count = 0
         failed_count = 0
         batch = []
+        total_items = len(unrecognized_images)  # 总任务数
+        completed_items = 0  # 累计完成数
         
         for item in unrecognized_images:
-            # 检查任务是否被取消
-            if task_manager.is_cancelled(task_id):
-                logger.info(f"任务 {task_id} 被取消")
-                return
-            
-            # 检查任务是否被暂停
-            if task_manager.is_paused(task_id):
-                logger.info(f"任务 {task_id} 已暂停，等待恢复...")
-                while task_manager.is_paused(task_id) and not task_manager.is_cancelled(task_id):
-                    import asyncio
-                    await asyncio.sleep(1)  # 等待1秒后重新检查
-                if task_manager.is_cancelled(task_id):
-                    return
             
             batch.append(item)
             if len(batch) == BATCH_SIZE:
@@ -265,16 +261,18 @@ async def _process_ocr_batch_async(
                     all_errors.extend(batch_errors)
                     success_count += batch_success
                     failed_count += batch_failed
+                    completed_items += len(batch)  # 更新累计完成数
                     
                     # 更新进度
                     task_manager.update_progress(task_id, len(batch), batch_success, batch_failed)
                     
-                    logger.info(f"批次处理完成: 成功 {batch_success} 条, 失败 {batch_failed} 条")
+                    logger.info(f"批次处理完成: 本批成功 {batch_success} 条, 失败 {batch_failed} 条 | 累计完成 {completed_items}/{total_items} 条 (成功 {success_count} 条, 失败 {failed_count} 条)")
                     
                 except Exception as e:
                     logger.error(f"处理批次时出错: {str(e)}")
                     all_errors.append(f"处理批次时出错: {str(e)}")
                     failed_count += len(batch)
+                    completed_items += len(batch)  # 更新累计完成数
                     task_manager.update_progress(task_id, len(batch), 0, len(batch))
                 batch = []
         
@@ -288,19 +286,22 @@ async def _process_ocr_batch_async(
                 all_errors.extend(batch_errors)
                 success_count += batch_success
                 failed_count += batch_failed
+                completed_items += len(batch)  # 更新累计完成数
                 
                 # 更新进度
                 task_manager.update_progress(task_id, len(batch), batch_success, batch_failed)
                 
-                logger.info(f"最后批次处理完成: 成功 {batch_success} 条, 失败 {batch_failed} 条")
+                logger.info(f"最后批次处理完成: 本批成功 {batch_success} 条, 失败 {batch_failed} 条 | 累计完成 {completed_items}/{total_items} 条 (成功 {success_count} 条, 失败 {failed_count} 条)")
                 
             except Exception as e:
                 logger.error(f"处理最后批次时出错: {str(e)}")
                 all_errors.append(f"处理最后批次时出错: {str(e)}")
                 failed_count += len(batch)
+                completed_items += len(batch)  # 更新累计完成数
                 task_manager.update_progress(task_id, len(batch), 0, len(batch))
 
-        logger.info(f"异步批量OCR识别完成: task_id={task_id}, 成功 {success_count} 条, 失败 {failed_count} 条")
+        finish_time = time.time()
+        logger.info(f"异步批量OCR识别完成: task_id={task_id}, 成功 {success_count} 条, 失败 {failed_count} 条, 耗时 {finish_time - start_time:.2f}秒")
         
     except Exception as e:
         error_msg = f"异步批量OCR识别任务失败: {str(e)}"
@@ -379,8 +380,11 @@ def _process_ocr_batch_optimized(
         from concurrent.futures import ThreadPoolExecutor
         
         def execute_batch_ocr_task():
-            internal_mode = "local" if mode == "remote" else mode
-            return perform_ocr_batch(images, internal_mode, question_types=question_types, task_id=task_id)
+            if os.getenv("OCR_MICROSERVICE_ENABLED", "true").lower() == "true":
+                return [r.get("recognized_text", "") for r in perform_ocr_batch_by_exam(exam_id, mode="remote")]
+            else:
+                internal_mode = "local" if mode == "remote" else mode
+                return perform_ocr_batch(images, internal_mode, question_types=question_types, task_id=task_id)
         
         with ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(execute_batch_ocr_task)
@@ -406,7 +410,7 @@ def _process_ocr_batch_optimized(
                     "recognized_text": text[:50] + "..." if len(text) > 50 else text
                 })
                 
-                logger.info(f"✅ 批量识别成功: 学生 {info['student_id']}, 题目 {info['question_id']}")
+                logger.info(f"✓ OCR识别完成: 学生 {info['student_id']}, 题目 {info['question_id']}, 文本={text[:50]}{'...' if len(text) > 50 else ''}")
                 success_count += 1
                 
             except Exception as db_exc:

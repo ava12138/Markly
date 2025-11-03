@@ -183,6 +183,47 @@ class DatabaseManager:
             """
         )
 
+        # manual_students 表（用于人工阅卷数据导入与质量对比）
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS manual_students (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                exam_id TEXT NOT NULL,
+                secret_code TEXT NOT NULL,
+                total_score REAL,
+                absent INTEGER,
+                UNIQUE (exam_id, secret_code)
+            );
+            """
+        )
+        cursor.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_manual_students_exam_secret
+            ON manual_students (exam_id, secret_code);
+            """
+        )
+
+        # manual_scores 表（用于人工阅卷数据导入与质量对比）
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS manual_scores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                exam_id TEXT NOT NULL,
+                secret_code TEXT NOT NULL,
+                question_id TEXT NOT NULL,
+                score REAL,
+                score_type TEXT,
+                raw_col TEXT
+            );
+            """
+        )
+        cursor.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_manual_scores_exam_secret_q
+            ON manual_scores (exam_id, secret_code, question_id);
+            """
+        )
+
         self.conn.commit()
         logger.debug("表结构检查完成 (CREATE TABLE IF NOT EXISTS)。")
 
@@ -296,6 +337,44 @@ class DatabaseManager:
             
             self.conn.commit()
             logger.info("数据库迁移完成: results表审计字段已添加")
+
+        # 新增迁移4: 为 manual_students 表添加 mh 字段（密号扩展）
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='manual_students';")
+        if cursor.fetchone():
+            cursor.execute("PRAGMA table_info(manual_students)")
+            ms_columns = [row[1] for row in cursor.fetchall()]
+            if 'mh' not in ms_columns:
+                try:
+                    logger.info("正在迁移数据库：为 manual_students 表添加 mh 字段...")
+                    cursor.execute("ALTER TABLE manual_students ADD COLUMN mh TEXT")
+                    self.conn.commit()
+                    logger.info("数据库迁移完成: manual_students.mh 已添加")
+                except Exception as e:
+                    logger.error(f"添加 manual_students.mh 失败: {e}")
+            # 添加 mh_int 整数列，用于数值排序
+            if 'mh_int' not in ms_columns:
+                try:
+                    logger.info("正在迁移数据库：为 manual_students 表添加 mh_int 字段...")
+                    cursor.execute("ALTER TABLE manual_students ADD COLUMN mh_int INTEGER")
+                    self.conn.commit()
+                    logger.info("数据库迁移完成: manual_students.mh_int 已添加")
+                except Exception as e:
+                    logger.error(f"添加 manual_students.mh_int 失败: {e}")
+            # 回填 mh_int：仅对纯数字的 mh 文本进行转换
+            try:
+                # 仅在实际有数据更新时打印日志，避免噪声
+                affected = cursor.execute(
+                    """
+                    UPDATE manual_students
+                    SET mh_int = CAST(mh AS INTEGER)
+                    WHERE mh_int IS NULL AND mh IS NOT NULL AND mh <> '' AND mh GLOB '[0-9]*'
+                    """
+                ).rowcount
+                self.conn.commit()
+                if affected and affected > 0:
+                    logger.info(f"已根据 mh 回填 mh_int（仅数字值），受影响行数: {affected}")
+            except Exception as e:
+                logger.error(f"mh_int 回填失败: {e}")
 
     # ---------------------------------------------------------
     #               试卷与题目相关操作
@@ -470,4 +549,4 @@ class DatabaseManager:
                 questions=questions,
                 img_root_path=img_root_path,
             )
-        return papers 
+        return papers

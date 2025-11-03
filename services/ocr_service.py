@@ -16,10 +16,18 @@ class RecognitionService:
     """OCR识别业务逻辑服务"""
     
     @staticmethod
-    def trigger_batch_recognition(exam_id: str, mode: str, user_id: Optional[int] = None) -> Dict[str, Any]:
-        """触发批量OCR识别"""
+    def trigger_batch_recognition(exam_id: str, mode: str, user_id: Optional[int] = None, question_id: Optional[int] = None) -> Dict[str, Any]:
+        """
+        触发批量OCR识别
+        
+        Args:
+            exam_id: 考试ID
+            mode: OCR识别模式
+            user_id: 用户ID
+            question_id: 题目ID筛选参数，如果提供则只处理该题目的未识别数据
+        """
         try:
-            return api_client.batch_ocr_recognition(exam_id=exam_id, mode=mode, user_id=user_id)
+            return api_client.batch_ocr_recognition(exam_id=exam_id, mode=mode, user_id=user_id, question_id=question_id)
         except Exception as e:
             logger.error(f"批量OCR识别失败: {e}")
             raise
@@ -56,7 +64,7 @@ class RecognitionService:
     def record_ocr(exam_id: str, student_id: int, question_id: int, text: str, user_id: Optional[int] = None) -> bool:
         """记录OCR结果到数据库"""
         try:
-            api_client.upsert_ocr_result(exam_id, student_id, question_id, text, user_id)
+            api_client.record_ocr(exam_id, student_id, question_id, text, user_id)
             return True
         except Exception as e:
             logger.error(f"记录OCR结果失败: {e}")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from typing import List, Dict, Any
 
@@ -77,7 +78,7 @@ async def batch_grade_ungraded(
         return create_error_response_pydantic(ErrorCodes.EXAM_NOT_FOUND)
     
     # 2. 获取未评分数据
-    ungraded_data = get_ungraded_results(req.exam_id)
+    ungraded_data = get_ungraded_results(req.exam_id, req.question_id)
     if not ungraded_data:
         logger.error(f"没有找到未评分的数据")
         return create_data_response({
@@ -175,7 +176,7 @@ async def _process_grade_batch_async(
     try:
         # 启动任务（总数已在创建时设置）
         task_manager.start_task(task_id)
-        
+        start_time = time.time()
         # 构建 question_id 到 question 对象的映射
         question_map = {q.id: q for q in paper.questions}
         
@@ -188,12 +189,10 @@ async def _process_grade_batch_async(
         success_count = 0
         failed_count = 0
         batch = []
+        total_items = len(ungraded_data)  # 总任务数
+        completed_items = 0  # 累计完成数
         
         for item in ungraded_data:
-            # 检查任务是否被取消
-            if task_manager.is_cancelled(task_id):
-                logger.info(f"任务 {task_id} 被取消")
-                return
             
             batch.append(item)
             if len(batch) == BATCH_SIZE:
@@ -232,7 +231,8 @@ async def _process_grade_batch_async(
                             ))
                             success_count += 1
                         
-                        logger.info(f"成功处理批次: {success_count} 条")
+                        completed_items += len(batch)  # 更新累计完成数
+                        logger.info(f"批次处理完成: 本批成功 {len(valid_indices)} 条, 失败 {len(batch) - len(valid_indices)} 条 | 累计完成 {completed_items}/{total_items} 条 (成功 {success_count} 条, 失败 {failed_count} 条)")
                     
                     # 更新进度
                     task_manager.update_progress(task_id, len(batch), success_count, failed_count)
@@ -241,6 +241,7 @@ async def _process_grade_batch_async(
                     logger.error(f"处理批次时出错: {str(e)}")
                     all_errors.append(f"处理批次时出错: {str(e)}")
                     failed_count += len(batch)
+                    completed_items += len(batch)  # 更新累计完成数
                     task_manager.update_progress(task_id, len(batch), 0, len(batch))
                 batch = []
         
@@ -280,6 +281,9 @@ async def _process_grade_batch_async(
                         ))
                         success_count += 1
                     
+                    completed_items += len(batch)  # 更新累计完成数
+                    logger.info(f"最后批次处理完成: 本批成功 {len(valid_indices)} 条, 失败 {len(batch) - len(valid_indices)} 条 | 累计完成 {completed_items}/{total_items} 条 (成功 {success_count} 条, 失败 {failed_count} 条)")
+                    
                     # 更新进度
                     task_manager.update_progress(task_id, len(batch), success_count, failed_count)
                     
@@ -287,9 +291,11 @@ async def _process_grade_batch_async(
                 logger.error(f"处理最后批次时出错: {str(e)}")
                 all_errors.append(f"处理最后批次时出错: {str(e)}")
                 failed_count += len(batch)
+                completed_items += len(batch)  # 更新累计完成数
                 task_manager.update_progress(task_id, len(batch), 0, len(batch))
 
-        logger.info(f"异步批量评分完成: task_id={task_id}, 成功 {success_count} 条, 失败 {failed_count} 条")
+        finish_time = time.time()
+        logger.info(f"异步批量评分完成: task_id={task_id}, 成功 {success_count} 条, 失败 {failed_count} 条, 耗时 {finish_time - start_time:.2f}秒")
         
         # 更新学生总分
         batch_update_students_total_score(exam_id)

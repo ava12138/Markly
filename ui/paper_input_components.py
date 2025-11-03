@@ -24,21 +24,125 @@ class PaperInputUIComponents(BaseUIComponents):
     # ------------------------------------------------------------------
     @staticmethod
     def create_paper_input_sidebar() -> Tuple[str, bool, bool]:
-        """录入侧边栏：OCR 模式 + 图片上传 + 两个识别按钮"""
+        """录入侧边栏：工作模式 + OCR 模式 + 图片上传 + 两个识别按钮"""
 
         st.sidebar.title("操作面板")
 
-        # OCR 模式选择
-        ocr_mode = PaperInputUIComponents._create_paper_input_ocr_config_section()
+        # 工作模式选择
+        work_mode = PaperInputUIComponents._create_work_mode_selection()
+        
+        # 根据工作模式显示不同的界面
+        if work_mode == "补充答案":
+            return PaperInputUIComponents._create_answer_supplement_sidebar()
+        else:
+            # 原有的新建试卷模式
+            # OCR 模式选择
+            ocr_mode = PaperInputUIComponents._create_paper_input_ocr_config_section()
 
-        # 图片上传与识别按钮
-        req_paper_ocr, req_answer_ocr = PaperInputUIComponents._create_image_selection_section()
+            # 图片上传与识别按钮
+            req_paper_ocr, req_answer_ocr = PaperInputUIComponents._create_image_selection_section()
 
-        return ocr_mode, req_paper_ocr, req_answer_ocr
+            return ocr_mode, req_paper_ocr, req_answer_ocr
 
     # ------------------------------------------------------------------
     # 私有侧边栏片段
     # ------------------------------------------------------------------
+    @staticmethod
+    def _create_work_mode_selection() -> str:
+        """创建工作模式选择组件"""
+        st.sidebar.subheader("0. 选择工作模式")
+        
+        work_mode = st.sidebar.radio(
+            "工作模式",
+            ["新建试卷", "补充答案"],
+            index=0,  # 默认选择新建试卷
+            help="新建试卷：创建全新试卷模板；补充答案：为已有试卷补充标准答案"
+        )
+        
+        # 将工作模式保存到session state
+        st.session_state.work_mode = work_mode
+        return work_mode
+
+    @staticmethod
+    def _create_answer_supplement_sidebar() -> Tuple[str, bool, bool]:
+        """补充答案模式的侧边栏"""
+        from services.exam_service import ExamService
+        
+        # 1. 试卷选择
+        st.sidebar.subheader("1. 选择试卷")
+        try:
+            exams = ExamService.list_exams()
+            if not exams:
+                st.sidebar.warning("暂无可用试卷，请先创建试卷模板")
+                return "remote", False, False
+            
+            exam_options = {f"{exam['name']} ({exam['exam_id']})": exam['exam_id'] for exam in exams}
+            selected_exam_display = st.sidebar.selectbox(
+                "选择要补充答案的试卷",
+                options=list(exam_options.keys()),
+                help="选择需要补充标准答案的试卷"
+            )
+            
+            if selected_exam_display:
+                selected_exam_id = exam_options[selected_exam_display]
+                st.session_state.selected_exam_for_answer = selected_exam_id
+                
+                # 加载试卷详情
+                exam_detail = ExamService.get_exam_detail(selected_exam_id)
+                st.session_state.exam_for_answer_supplement = exam_detail
+                
+                # 显示试卷信息
+                st.sidebar.success(f"已选择试卷：{exam_detail['name']}")
+                questions_with_answers = sum(1 for q in exam_detail['questions'] if q.get('standard_answer'))
+                total_questions = len(exam_detail['questions'])
+                st.sidebar.info(f"答案完成度：{questions_with_answers}/{total_questions}")
+        except Exception as e:
+            st.sidebar.error(f"加载试卷列表失败：{e}")
+            return "remote", False, False
+        
+        # 2. OCR模式选择（简化版）
+        st.sidebar.subheader("2. 配置识别模型")
+        available_modes = SessionManager.get_available_modes()
+        ocr_modes = available_modes.get("ocr_modes", [])
+        current_ocr_mode = st.session_state.get("current_ocr_mode", "remote")
+        
+        ocr_mode = st.sidebar.selectbox(
+            "选择OCR识别器模式",
+            options=ocr_modes,
+            index=ocr_modes.index(current_ocr_mode) if current_ocr_mode in ocr_modes else 0,
+        )
+        SessionManager.update_ocr_mode(ocr_mode)
+        
+        # 3. 答案图片上传
+        st.sidebar.subheader("3. 上传答案图片")
+        uploaded_answer = st.sidebar.file_uploader(
+            "选择答案图片文件",
+            type=["jpg", "jpeg", "png"],
+            key="answer_supplement_upload",
+            help="上传包含标准答案的图片进行OCR识别",
+        )
+        
+        if uploaded_answer:
+            original_image = Image.open(uploaded_answer)
+            processed_image = preprocess_image(original_image)
+            if processed_image:
+                st.session_state.answer_supplement_image = processed_image
+                st.sidebar.success("答案图片已上传并预处理完成")
+            else:
+                st.sidebar.error("图片预处理失败")
+                st.session_state.answer_supplement_image = None
+        else:
+            st.session_state.answer_supplement_image = None
+        
+        request_answer_ocr = st.sidebar.button(
+            "识别答案文字",
+            key="btn_answer_supplement_ocr",
+            disabled=not st.session_state.get("answer_supplement_image"),
+            use_container_width=True,
+        )
+        
+        return ocr_mode, False, request_answer_ocr
+
     @staticmethod
     def _create_paper_input_ocr_config_section() -> str:
         st.sidebar.subheader("1. 配置识别模型")
@@ -299,4 +403,4 @@ class PaperInputUIComponents(BaseUIComponents):
                     "paper_description": paper_description,
                     "img_root_path": img_root_path,
                 }
-        return None 
+        return None

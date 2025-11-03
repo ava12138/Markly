@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi.responses import StreamingResponse
 from typing import Optional, Dict, Any
 
 from db import (
@@ -347,7 +348,7 @@ async def get_quality_comparison(
         }
         
         # 统一使用快速分页查询
-        from db.stats_repo import get_quality_comparison_data_fast
+        from db import get_quality_comparison_data_fast
         paged_data = get_quality_comparison_data_fast(
             exam_id=exam_id,
             comparison_type=comparison_type,
@@ -395,6 +396,8 @@ async def get_quality_comparison(
 @router.get("/quality-comparison-global-stats/{exam_id}")
 async def get_quality_comparison_global_stats(
     exam_id: str,
+    compare_flag: Optional[int] = Query(None, description="筛选对比标志: 0=不一致, 1=完全一致, 2=阈值内, 3=异常, 4=高质量, 5=奖励分"),
+    question_id: Optional[int] = Query(None, description="筛选题目ID"),
     current_user: User = Depends(require_authenticated_user)
 ) -> BaseResponse:
     """
@@ -402,11 +405,15 @@ async def get_quality_comparison_global_stats(
     专门用于获取全局统计，不包含分页数据，提高前端性能
     """
     try:
-        logger.info(f"获取试卷 {exam_id} 的质量对比全局统计")
+        logger.info(f"获取试卷 {exam_id} 的质量对比全局统计，筛选条件:   compare_flag={compare_flag}, question_id={question_id}")
         
         # 调用数据库层的全局统计函数（避免命名冲突）
-        from db.stats_repo import get_quality_comparison_global_stats as get_global_stats_db
-        global_stats_data = get_global_stats_db(exam_id)
+        from db import get_quality_comparison_global_stats as get_global_stats_db
+        global_stats_data = get_global_stats_db(
+            exam_id, 
+            compare_flag=compare_flag, 
+            question_id=question_id
+        )
         
         # 直接返回全局统计数据
         response_data = {
@@ -436,7 +443,7 @@ async def clear_mismatched_data(
     Args:
         exam_id: 试卷ID
         question_id: 题号筛选（可选）
-        compare_flag: 比对结果筛选（可选，0=不一致，1=一致，2=阈值内）
+        compare_flag: 比对结果筛选（可选，0=不一致，1=一致，2=阈值内，3=异常，4=高质量，5=奖励分）
         clear_recognition: 是否同时清除识别内容（可选，默认False）
         current_user: 当前登录用户
     
@@ -448,19 +455,23 @@ async def clear_mismatched_data(
     try:
         # 如果有筛选条件，使用新的带筛选条件的清理函数
         if question_id is not None or compare_flag is not None or clear_recognition:
-            from db.misc_repo import clear_mismatched_results_with_filters
+            from db import clear_mismatched_results_with_filters
             affected_count = clear_mismatched_results_with_filters(
                 exam_id, question_id, compare_flag, clear_recognition
             )
-        else:
-            # 保持原有行为，清理所有不一致数据
-            from db.misc_repo import clear_mismatched_results_for_quality_comparison
-            affected_count = clear_mismatched_results_for_quality_comparison(exam_id, clear_recognition)
         
+        # 根据 compare_flag 动态生成更准确的提示文案
+        label_map = {0: "不一致", 1: "一致", 2: "阈值内", 3: "异常", 4: "高质量", 5: "奖励分"}
+        if compare_flag is not None:
+            label = label_map.get(compare_flag, "符合筛选条件")
+            message_text = f"成功清空 {affected_count} 条{label}记录"
+        else:
+            message_text = f"成功清空 {affected_count} 条不一致的记录"
+
         clear_mismatched = ClearMismatchedResponse(
             exam_id=exam_id,
             affected_count=affected_count,
-            message=f"成功清空 {affected_count} 条不一致的记录",
+            message=message_text,
             filters={
                 "question_id": question_id,
                 "compare_flag": compare_flag,
@@ -473,4 +484,284 @@ async def clear_mismatched_data(
         logger.error(f"清空试卷 {exam_id} 不一致数据失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"清空不一致数据失败: {str(e)}")
 
+# ===== 按题号+分数清理结果 =====
+@router.post("/clear-by-question-score/{exam_id}", response_model=BaseResponse, summary="按题号+分数清理结果")
+async def clear_by_question_and_score(
+    exam_id: str,
+    question_id: int = Query(..., description="题号"),
+    score: float = Query(..., description="分数"),
+    clear_recognition: bool = False,
+    current_user: User = Depends(require_authenticated_user)
+):
+    """
+    清理指定试卷下，特定题号且分数等于指定值的结果。
+    可选同时清空识别文本。
+    """
+    logger.info(
+        f"用户 {current_user.username} 请求按题号+分数清理结果: exam_id={exam_id}, question_id={question_id}, score={score}, clear_recognition={clear_recognition}"
+    )
+    try:
+        from db import clear_results_by_question_and_score
+        affected_count = clear_results_by_question_and_score(
+            exam_id, question_id, score, clear_recognition
+        )
+        resp = ClearMismatchedResponse(
+            exam_id=exam_id,
+            affected_count=affected_count,
+            message=f"成功清空 {affected_count} 条记录（题号{question_id}, 分数{score}）",
+            filters={
+                "question_id": question_id,
+                "score": score,
+                "clear_recognition": clear_recognition,
+            },
+        )
+        return create_data_response(resp)
+    except Exception as e:
+        logger.error(
+            f"按题号+分数清理结果失败: exam_id={exam_id}, question_id={question_id}, score={score}, clear_recognition={clear_recognition}, error={e}",
+            exc_info=True,
+        )
+        raise HTTPException(status_code=500, detail=f"按题号+分数清理结果失败: {str(e)}")
+
+# ===== 导出质量对比数据（DBF/CSV） =====
+@router.post("/quality-comparison/{exam_id}/export", summary="导出质量对比数据（DBF/CSV）")
+async def export_quality_comparison(
+    exam_id: str,
+    query: Optional[QualityComparisonQuery] = None,
+    export_format: str = Query("dbf", description="导出格式: dbf(默认) | csv"),
+    export_scope: str = Query("anomaly", description="导出范围: anomaly(默认，仅异常=3) | all | high_quality(高质量=4) | reward(奖励分=5)"),
+    current_user: User = Depends(require_authenticated_user)
+):
+    """
+    导出指定试卷的质量对比数据。
+
+    - 参数结构与分页查询保持一致，使用 `QualityComparisonQuery` 中的 `filters` 字段传入筛选条件。
+    - 通过 `export_scope` 和/或 `filters.compare_flags` 控制导出范围；若未提供 compare_flags，且 export_scope=anomaly，则默认 compare_flags=[3]（异常）。
+    - 导出格式支持 DBF（必须）和 CSV（可选）。
+    - 返回为文件下载流（StreamingResponse），不使用 create_data_response 包装。
+    """
+    try:
+        # 构建有效参数，与分页端点保持一致
+        if query is None:
+            query = QualityComparisonQuery()
+
+        filters = query.filters
+        comparison_type = filters.comparison_type if filters else None
+        compare_flags = filters.compare_flags if filters else None
+        question_ids = filters.question_ids if filters else None
+        secret_codes = filters.secret_codes if filters else None
+
+        # 默认 comparison_type 为 total，保持与UI一致的可用性
+        if not comparison_type:
+            comparison_type = "total"
+
+        # 如未指定 compare_flags，根据 export_scope 设置默认值
+        if not compare_flags:
+            if export_scope == "anomaly":
+                compare_flags = [3]
+            elif export_scope == "high_quality":
+                compare_flags = [4]
+            elif export_scope == "reward":
+                compare_flags = [5]
+
+        # 查询全量导出数据（不分页）
+        from db.stats_repo import get_quality_comparison_export_rows
+        rows = get_quality_comparison_export_rows(
+            exam_id=exam_id,
+            comparison_type=comparison_type,
+            compare_flags=compare_flags,
+            question_ids=question_ids,
+            secret_codes=secret_codes,
+        )
+
+        # 根据 comparison_type 和导出格式决定列与映射
+        if export_format.lower() == "csv":
+            # CSV 使用中文列名与指定顺序
+            if comparison_type == "total":
+                header_csv = ["ksh", "mh", "ai分数", "人工分数", "分差"]
+            else:  # item
+                header_csv = ["ksh", "mh", "题号", "ai分数", "人工分数", "分差"]
+
+            def map_row(row: Dict[str, Any]) -> Dict[str, Any]:
+                if comparison_type == "total":
+                    return {
+                        "ksh": row.get("ksh"),
+                        "mh": row.get("mh"),
+                        "ai分数": row.get("ai分数"),
+                        "人工分数": row.get("人工分数"),
+                        "分差": row.get("分差"),
+                    }
+                else:
+                    return {
+                        "ksh": row.get("ksh"),
+                        "mh": row.get("mh"),
+                        "题号": row.get("题号"),
+                        "ai分数": row.get("ai分数"),
+                        "人工分数": row.get("人工分数"),
+                        "分差": row.get("分差"),
+                    }
+            mapped_rows = [map_row(r) for r in rows]
+        else:
+            # DBF 使用 ASCII 列名（兼容 dBASE），但顺序与 CSV 保持一致
+            if comparison_type == "total":
+                columns_dbf = [
+                    ("KSH", "C", 32, 0),
+                    ("MH", "C", 32, 0),
+                    ("AI", "N", 10, 2),
+                    ("MANUAL", "N", 10, 2),
+                    ("DIFF", "N", 10, 2),
+                ]
+            else:  # item
+                columns_dbf = [
+                    ("KSH", "C", 32, 0),
+                    ("MH", "C", 32, 0),
+                    ("QID", "N", 6, 0),
+                    ("AI", "N", 10, 2),
+                    ("MANUAL", "N", 10, 2),
+                    ("DIFF", "N", 10, 2),
+                ]
+
+            def map_row(row: Dict[str, Any]) -> Dict[str, Any]:
+                if comparison_type == "total":
+                    return {
+                        "KSH": row.get("ksh"),
+                        "MH": row.get("mh"),
+                        "AI": row.get("ai分数"),
+                        "MANUAL": row.get("人工分数"),
+                        "DIFF": row.get("分差"),
+                    }
+                else:
+                    return {
+                        "KSH": row.get("ksh"),
+                        "MH": row.get("mh"),
+                        "QID": row.get("题号"),
+                        "AI": row.get("ai分数"),
+                        "MANUAL": row.get("人工分数"),
+                        "DIFF": row.get("分差"),
+                    }
+            mapped_rows = [map_row(r) for r in rows]
+
+        # 生成文件名
+        scope_tag = "anomaly" if (compare_flags == [3] or export_scope == "anomaly") else "all"
+        filename_base = f"quality_comparison_{exam_id}_{comparison_type}_{scope_tag}"
+
+        if export_format.lower() == "csv":
+            import io
+            import csv
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            header = header_csv
+            writer.writerow(header)
+            for r in mapped_rows:
+                writer.writerow([r.get(col, "") for col in header])
+            buf.seek(0)
+            content = buf.read().encode("utf-8-sig")
+            headers = {
+                "Content-Disposition": f"attachment; filename={filename_base}.csv"
+            }
+            return StreamingResponse(iter([content]), media_type="text/csv; charset=utf-8", headers=headers)
+
+        # 默认 DBF 导出
+        content = _build_dbf_bytes(columns_dbf, mapped_rows, encoding="gbk")
+        headers = {
+            "Content-Disposition": f"attachment; filename={filename_base}.dbf"
+        }
+        return StreamingResponse(iter([content]), media_type="application/octet-stream", headers=headers)
+
+    except Exception as e:
+        logger.error(f"导出质量对比数据失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"导出失败: {str(e)}")
+
+
+def _build_dbf_bytes(columns: list, rows: list, encoding: str = "gbk") -> bytes:
+    """
+    生成一个简单的 dBase III (DBF) 文件字节。
+
+    Args:
+        columns: 列定义列表 [(name, type, size, decimal)]
+        rows: 行数据列表 [dict]
+        encoding: 字符串字段编码（默认 gbk）
+
+    Returns:
+        bytes: DBF 文件内容
+    """
+    import io
+    import struct
+    from datetime import datetime
+
+    # 计算头与记录长度
+    # dBase III 头部：32字节文件头 + 每列32字节字段描述 + 终止0x0D
+    field_desc_len = 32
+    header_len = 32 + field_desc_len * len(columns) + 1
+    record_len = 1 + sum(col[2] for col in columns)  # 删除标记 + 字段长度
+
+    buf = io.BytesIO()
+
+    # 文件头
+    version = 0x03  # dBASE III
+    today = datetime.today()
+    year = today.year - 1900
+    header = struct.pack(
+        "<BBBBIHH20x",
+        version,
+        year,
+        today.month,
+        today.day,
+        len(rows),
+        header_len,
+        record_len,
+    )
+    buf.write(header)
+
+    # 字段描述（每个字段描述固定32字节）
+    for name, ftype, size, dec in columns:
+        name_bytes = (name.upper()[:11]).encode("ascii", errors="ignore")
+        name_padded = name_bytes + b"\x00" * (11 - len(name_bytes))
+        # 结构: 11s(名称) + c(类型) + 4x(偏移占位) + B(长度) + B(小数) + 2x + B(work area) + 10x
+        field = struct.pack(
+            "<11sc4xBB2xB10x",
+            name_padded,
+            ftype.encode("ascii"),
+            size,
+            dec,
+            0,
+        )
+        buf.write(field)
+
+    # 头部结束标记
+    buf.write(b"\r")
+
+    def encode_field(value, ftype, size, dec):
+        if ftype == "C":
+            text = "" if value is None else str(value)
+            raw = text.encode(encoding, errors="ignore")[:size]
+            return raw.ljust(size, b" ")
+        if ftype == "N":
+            if value is None:
+                s = "".rjust(size, " ")
+            else:
+                if dec and isinstance(value, (float, int)):
+                    fmt = f"{{:>{size}.{dec}f}}"
+                    s = fmt.format(float(value))
+                else:
+                    s = f"{value}".rjust(size, " ")
+                if len(s) > size:
+                    s = s[:size]
+            return s.encode("ascii", errors="ignore")
+        if ftype == "L":
+            ch = b"?" if value is None else (b"T" if bool(value) else b"F")
+            return ch
+        # 兜底：用空格填充
+        return b" " * size
+
+    # 记录
+    for r in rows:
+        buf.write(b" ")  # 未删除标记
+        for name, ftype, size, dec in columns:
+            v = r.get(name)
+            buf.write(encode_field(v, ftype, size, dec))
+
+    # 文件结束标记
+    buf.write(b"\x1A")
+    return buf.getvalue()
 

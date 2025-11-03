@@ -344,7 +344,7 @@ if auth_manager.is_authenticated():
         </div>
         """)
         if st.button("进入阅卷审核", key="nav_grading", use_container_width=True):
-            st.switch_page("pages/2_阅卷审核.py")
+            st.switch_page("pages/4_人工阅卷.py")
     
     with col3:
         st.html("""
@@ -364,7 +364,7 @@ if auth_manager.is_authenticated():
         </div>
         """)
         if st.button("进入试卷录入", key="nav_paper_input", use_container_width=True):
-            st.switch_page("pages/4_试卷录入.py")
+            st.switch_page("pages/6_试卷录入.py")
     
     # 添加一些垂直间距
     st.html('<div style="height: 3rem;"></div>')

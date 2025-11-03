@@ -47,10 +47,10 @@ class ResultService:
             logger.error(f"获取学生结果失败: {e}")
             raise
     @staticmethod
-    def get_results_by_questions(exam_id: str, question_id: int, page: int = 1, page_size: int = 50) -> List[Dict[str, Any]]:
+    def get_results_by_questions(exam_id: str, question_id: int, page: int = 1, page_size: int = 50, score: Optional[float] = None, text_filter: Optional[str] = None) -> List[Dict[str, Any]]:
         """获取题目所有学生作答"""
         try:
-            return api_client.get_results_by_questions(exam_id, question_id, page, page_size)
+            return api_client.get_results_by_questions(exam_id, question_id, page, page_size, score, text_filter)
         except Exception as e:
             logger.error(f"获取题目结果失败: {e}")
             raise
@@ -71,6 +71,42 @@ class ResultService:
         except Exception as e:
             logger.error(f"获取考试信息失败: {e}")
             raise 
+
+    @staticmethod
+    def get_results_by_comparison(
+        exam_id: str,
+        comparison_type: Optional[str] = None,
+        compare_flags: Optional[List[int]] = None,
+        question_ids: Optional[List[int]] = None,
+        secret_codes: Optional[List[str]] = None,
+        page: int = 1,
+        page_size: int = 20
+    ) -> Dict[str, Any]:
+        """
+        根据质检对比筛选条件获取学生结果数据
+        
+        Args:
+            exam_id: 试卷ID
+            comparison_type: 对比类型 'total'(总分) | 'item'(逐题)
+            compare_flags: 对比结果标志列表 [0,1,2,3,4,5] (0=不一致, 1=一致, 2=阈值内, 3=异常, 4=高质量, 5=奖励分)
+            question_ids: 题目ID列表
+            secret_codes: 学生密号列表
+            page: 页码（从1开始）
+            page_size: 每页条数
+        """
+        try:
+            return api_client.get_results_by_comparison(
+                exam_id=exam_id,
+                comparison_type=comparison_type,
+                compare_flags=compare_flags,
+                question_ids=question_ids,
+                secret_codes=secret_codes,
+                page=page,
+                page_size=page_size
+            )
+        except Exception as e:
+            logger.error(f"获取质检对比结果失败: {e}")
+            raise
 
     @staticmethod
     def get_user_grading_history(user_id: int) -> List[Dict[str, Any]]:

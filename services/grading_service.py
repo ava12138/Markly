@@ -14,13 +14,22 @@ class GradingService:
     """批量评分业务逻辑服务"""
 
     @staticmethod
-    def trigger_batch_grading(exam_id: str, mode: str = "api", user_id: Optional[int] = None) -> Dict[str, Any]:
-        """触发批量评分"""
+    def trigger_batch_grading(exam_id: str, mode: str = "api", user_id: Optional[int] = None, question_id: Optional[int] = None) -> Dict[str, Any]:
+        """
+        触发批量评分
+        
+        Args:
+            exam_id: 考试ID
+            mode: 评分模式
+            user_id: 用户ID
+            question_id: 题目ID筛选参数，如果提供则只处理该题目的未评分数据
+        """
         try:
             return api_client.batch_grade(
                 exam_id=exam_id,
                 mode=mode,
-                user_id=user_id
+                user_id=user_id,
+                question_id=question_id
             )
         except Exception as e:
             logger.error(f"批量评分失败: {e}")

@@ -15,6 +15,7 @@ __all__ = [
     "get_average_score_for_question",
     "get_result",
     "get_results_by_student",
+    "get_results_by_student_ids",
     "get_results_by_question",
     "get_ungraded_results",
     "get_results_with_user_info",
@@ -71,6 +72,139 @@ def get_result(exam_id: str, student_id: int, question_id: int) -> Optional[dict
     finally:
         db.close()
 
+def get_results_by_student_ids(exam_id: str, student_secret_codes: List[str], question_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """
+    根据学生密号列表获取学生详细结果信息，用于质检审核页面
+    
+    Args:
+        exam_id: 考试ID
+        student_secret_codes: 学生密号列表
+        question_id: 题目ID，如果提供则只返回指定题目的结果
+        
+    Returns:
+        学生结果信息列表，每个学生包含基本信息和指定题目的结果（含image_url）
+    """
+    logger.debug(f"根据密号列表获取学生结果: E{exam_id}, 学生数={len(student_secret_codes)}, 题目ID={question_id or '全部'}")
+    
+    if not student_secret_codes:
+        return []
+    
+    db = _get_db()
+    try:
+        # 构建IN查询的占位符
+        secret_placeholders = ','.join(['?' for _ in student_secret_codes])
+        
+        # 构建题目筛选条件和参数
+        question_filter = ""
+        params = [exam_id] + student_secret_codes
+        if question_id:
+            question_filter = f" AND (r.question_id = ? OR r.question_id IS NULL)"
+            params.append(question_id)
+        
+        # 查询学生基本信息和指定题目结果
+        sql = f"""
+        SELECT 
+            s.id as student_id,
+            s.secret_code,
+            s.total_score,
+            r.question_id,
+            r.recognized_text,
+            r.score,
+            r.grader_comment,
+            r.created_at,
+            r.updated_at
+        FROM students s
+        LEFT JOIN results r ON s.exam_id = r.exam_id AND s.id = r.student_id
+        WHERE s.exam_id = ? AND s.secret_code IN ({secret_placeholders}){question_filter}
+        ORDER BY s.secret_code, r.question_id
+        """
+        
+        rows = db.conn.execute(sql, params).fetchall()
+        
+        # 按学生分组组织数据
+        students_dict = {}
+        for row in rows:
+            student_id = row[0]
+            secret_code = row[1]
+            total_score = row[2]
+            result_question_id = row[3]
+            
+            if student_id not in students_dict:
+                students_dict[student_id] = {
+                    "id": student_id,
+                    "secret_code": secret_code,
+                    "total_score": total_score,
+                    "results": []
+                }
+            
+            # 如果有题目结果，添加到results中
+            if result_question_id is not None:
+                students_dict[student_id]["results"].append({
+                    "question_id": result_question_id,
+                    "recognized_text": row[4],
+                    "score": row[5],
+                    "grader_comment": row[6],
+                    "created_at": row[7],
+                    "updated_at": row[8]
+                })
+        
+        # 批量添加image_url（使用批量查询方法）
+        if question_id and students_dict:
+            _add_image_urls_to_results_batch(exam_id, students_dict, question_id)
+        
+        # 转换为列表并按密号排序
+        result = list(students_dict.values())
+        result.sort(key=lambda x: x["secret_code"])
+        
+        logger.info(f"成功获取{len(result)}个学生的结果信息")
+        return result
+        
+    except Exception as e:
+        logger.error(f"根据密号列表获取学生结果失败: E{exam_id}, 错误: {e}", exc_info=True)
+        raise
+    finally:
+        db.close()
+
+
+def _add_image_urls_to_results_batch(exam_id: str, students_dict: Dict[int, Dict[str, Any]], question_id: int):
+    """
+    批量为学生结果添加image_url，使用批量查询优化性能
+    
+    Args:
+        exam_id: 考试ID
+        students_dict: 学生数据字典，会直接修改其中的results
+        question_id: 题目ID
+    """
+    try:
+        import os
+        from db.image_repo import batch_get_student_question_image
+        
+        # 提取所有学生ID
+        student_ids = list(students_dict.keys())
+        
+        # 批量查询图片路径
+        image_path_map = batch_get_student_question_image(exam_id, question_id, student_ids)
+        
+        # 获取基础URL
+        img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
+        
+        # 为每个学生的结果添加image_url
+        for student_id, student_data in students_dict.items():
+            for result in student_data["results"]:
+                if result["question_id"] == question_id:
+                    # 获取图片路径并转换为URL
+                    image_path = image_path_map.get(student_id)
+                    if image_path:
+                        # 将路径转换为URL格式
+                        image_url = str(image_path).replace("/data/lzx", "/static", 1)
+                        result["image_url"] = f"{img_base}{image_url}"
+                    else:
+                        result["image_url"] = None
+                    
+    except Exception as e:
+        logger.error(f"批量添加image_url失败: {e}", exc_info=True)
+
+
 def get_results_by_student(exam_id: str, student_id: int) -> Optional[list]:
     """
     获取学生所有题目结果的完整信息列表。
@@ -112,7 +246,7 @@ def get_results_by_student(exam_id: str, student_id: int) -> Optional[list]:
     finally:
         db.close()
 
-def get_results_by_question(exam_id: str, question_id: int, page: int = 1, page_size: int = 50) -> (Optional[list], int):
+def get_results_by_question(exam_id: str, question_id: int, page: int = 1, page_size: int = 50, score: Optional[float] = None, text_filter: Optional[str] = None) -> (Optional[list], int):
     """
     分页获取单个题目的所有学生作答结果。
     
@@ -121,38 +255,54 @@ def get_results_by_question(exam_id: str, question_id: int, page: int = 1, page_
         question_id: 题目ID
         page: 页码 (从1开始)
         page_size: 每页数量
+        score: 可选的分数筛选条件，如果提供则只返回该分数的结果
+        text_filter: 可选的识别文本模糊筛选，按 recognized_text 进行 LIKE 匹配
         
     Returns:
         一个元组，包含 (结果列表, 总记录数)
     """
-    logger.debug(f"分页获取题目结果: E{exam_id}-Q{question_id}, Page{page}, Size{page_size}")
+    logger.debug(f"分页获取题目结果: E{exam_id}-Q{question_id}, Page{page}, Size{page_size}, Score{score}, TextFilter={text_filter}")
     
     offset = (page - 1) * page_size
+    
+    # 构建WHERE条件和参数
+    where_conditions = ["r.exam_id = ?", "r.question_id = ?"]
+    params = [exam_id, question_id]
+    
+    if score is not None:
+        where_conditions.append("r.score = ?")
+        params.append(score)
+    
+    if text_filter:
+        where_conditions.append("r.recognized_text LIKE ?")
+        params.append(f"%{text_filter}%")
+    
+    where_clause = " AND ".join(where_conditions)
     
     db = _get_db()
     try:
         # 首先获取总记录数 (增加JOIN确保数据一致性)
-        count_sql = """
+        count_sql = f"""
         SELECT COUNT(r.id) 
         FROM results r
         JOIN students s ON r.student_id = s.id AND r.exam_id = s.exam_id
-        WHERE r.exam_id = ? AND r.question_id = ?
+        WHERE {where_clause}
         """
-        total_records = db.conn.execute(count_sql, (exam_id, question_id)).fetchone()[0]
+        total_records = db.conn.execute(count_sql, params).fetchone()[0]
         
         if total_records == 0:
             return None, 0
 
         # 然后获取分页数据 (增加JOIN确保数据一致性)
-        sql = """
+        sql = f"""
         SELECT r.student_id, s.secret_code, r.recognized_text, r.score, r.grader_comment
         FROM results r
         JOIN students s ON r.student_id = s.id AND r.exam_id = s.exam_id
-        WHERE r.exam_id = ? AND r.question_id = ?
+        WHERE {where_clause}
         ORDER BY s.id
         LIMIT ? OFFSET ?
         """
-        rows = db.conn.execute(sql, (exam_id, question_id, page_size, offset)).fetchall()
+        rows = db.conn.execute(sql, params + [page_size, offset]).fetchall()
         
         if rows:
             results = [
@@ -277,7 +427,6 @@ def upsert_ocr_result(result: OcrResult, user_id: int = None) -> None:
         result: 包含OCR识别结果的 OcrResult 对象。
         user_id: 操作用户ID（可选）。
     """
-    logger.debug(f"保存OCR结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
 
     db = _get_db()
     with db.conn:
@@ -295,7 +444,6 @@ def upsert_ocr_result(result: OcrResult, user_id: int = None) -> None:
                    WHERE exam_id = ? AND student_id = ? AND question_id = ?""",
                 (result.recognized_text, user_id, result.exam_id, result.student_id, result.question_id)
             )
-            logger.debug(f"已更新OCR结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
         else:
             # 插入新记录
             db.conn.execute(
@@ -303,7 +451,6 @@ def upsert_ocr_result(result: OcrResult, user_id: int = None) -> None:
                    VALUES (?, ?, ?, ?, ?, ?, datetime('now', '+8 hours'), datetime('now', '+8 hours'))""",
                 (result.exam_id, result.student_id, result.question_id, result.recognized_text, user_id, user_id)
             )
-            logger.debug(f"已插入新OCR结果: E{result.exam_id}-S{result.student_id}-Q{result.question_id}")
 
     db.close()
 
@@ -405,20 +552,22 @@ def get_student_completion_status(exam_id: str, student_id: int) -> dict:
     finally:
         db.close()
 
-def get_ungraded_results(exam_id: str) -> List[dict]:
+def get_ungraded_results(exam_id: str, question_id: Optional[int] = None) -> List[dict]:
     """
     查询指定考试下，results表中未评分（score和grader_comment均为空或NULL）的题目。
     
     Args:
         exam_id: 考试ID。
+        question_id: 可选的题目ID筛选参数，如果提供则只查询该题目的未评分结果
     
     Returns:
         字典列表，每个字典包含 student_id, question_id, question_type, recognized_text。
     """
-    logger.debug(f"查询未评分结果: exam_id={exam_id}")
+    logger.debug(f"查询未评分结果: exam_id={exam_id}, question_id={question_id}")
     db = _get_db()
     try:
-        query = """
+        # 构建基础查询语句
+        base_query = """
             SELECT 
                 r.student_id,
                 r.question_id,
@@ -429,10 +578,18 @@ def get_ungraded_results(exam_id: str) -> List[dict]:
             WHERE r.exam_id = ?
               AND (r.score IS NULL)
               AND (r.grader_comment IS NULL OR r.grader_comment = '')
-            ORDER BY r.student_id, r.question_id
         """
+        
+        # 根据是否有question_id筛选条件构建完整查询
+        if question_id is not None:
+            query = base_query + " AND r.question_id = ? ORDER BY r.student_id, r.question_id"
+            params = (exam_id, question_id)
+        else:
+            query = base_query + " ORDER BY r.student_id, r.question_id"
+            params = (exam_id,)
+            
         cursor = db.conn.cursor()
-        cursor.execute(query, (exam_id,))
+        cursor.execute(query, params)
         rows = cursor.fetchall()
         results = []
         for row in rows:
@@ -442,7 +599,7 @@ def get_ungraded_results(exam_id: str) -> List[dict]:
                 "question_type": row[2],
                 "recognized_text": row[3],
             })
-        logger.debug(f"查询到 {len(results)} 条未评分记录")
+        logger.info(f"查询到 {len(results)} 条未评分记录")
         return results
     except Exception as e:
         logger.error(f"查询未评分结果时出错: {e}", exc_info=True)
@@ -489,4 +646,4 @@ def get_manual_score_for_student_question(exam_id: str, secret_code: str, questi
 # ==================== 内部辅助函数 ====================
 
 def _get_db() -> DatabaseManager:
-    return DatabaseManager(DB_PATH) 
+    return DatabaseManager(DB_PATH)

@@ -187,7 +187,9 @@ class OCRService:
         self._task_lock = threading.Lock()
         self._active_tasks = {}
         self._is_stopping = False
-        self.model_name = os.getenv("OCR_MODEL_NAME", model_name)
+        # 简化离线配置：优先使用 OCR_LOCAL_MODEL_NAME（本地路径，需包含config.json）
+        # 若未设置则回退到 OCR_MODEL_NAME 或默认值
+        self.model_name = os.getenv("OCR_LOCAL_MODEL_NAME") or os.getenv("OCR_MODEL_NAME", model_name)
         # 从.env读取默认模型列表和混合策略
         self.default_models = [m.strip() for m in os.getenv("OCR_MODELS", self.model_name).split(",") if m.strip()]
         self.default_strategy = os.getenv("OCR_STRATEGY", "first")
@@ -405,4 +407,4 @@ def get_ocr_service(**kwargs) -> OCRService:
     Returns:
         OCRService: OCR服务实例
     """
-    return OCRService(**kwargs) 
+    return OCRService(**kwargs)

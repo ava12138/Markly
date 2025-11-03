@@ -158,6 +158,33 @@ class DashboardUIComponents:
             # 批量操作区域 - OCR和评分并排显示
             st.markdown("---")
             
+            # 题目选择器（在批量操作前添加）
+            st.markdown("#### 🎯 题目筛选（可选）")
+            question_options = {"全部题目": None}
+            if exam_paper:
+                # exam_paper 是字典格式，需要正确获取 questions
+                questions = exam_paper.get('questions', []) if isinstance(exam_paper, dict) else getattr(exam_paper, 'questions', [])
+                if questions:
+                    for question in questions:
+                        # question 也是字典格式
+                        question_id = question.get('id') if isinstance(question, dict) else getattr(question, 'id', None)
+                        if question_id is not None:
+                            question_options[f"题目 {question_id}"] = question_id
+            
+            selected_question_name = st.selectbox(
+                "选择要处理的题目", 
+                list(question_options.keys()),
+                index=0,  # 默认选择"全部题目"
+                help="选择特定题目进行批量处理，或选择'全部题目'处理所有题目",
+                key="batch_question_selector"
+            )
+            selected_question_id = question_options[selected_question_name]
+            
+            if selected_question_id:
+                st.info(f"🎯 当前筛选：仅处理题目 {selected_question_id}")
+            else:
+                st.info("🎯 当前筛选：处理全部题目")
+            
             # 创建两列布局：OCR和评分
             ocr_col, grade_col = st.columns(2)
             
@@ -186,13 +213,14 @@ class DashboardUIComponents:
                 if st.button("🚀 启动批量识别", key="start_batch_ocr", use_container_width=True):
                     try:
                         current_user_id = AuthManager.get_current_user_id()
-                        logger.info(f"用户{current_user_id}启动批量OCR exam_id={selected_exam_id}, mode={ocr_mode}")
+                        logger.info(f"用户{current_user_id}启动批量OCR exam_id={selected_exam_id}, mode={ocr_mode}, question_id={selected_question_id}")
                         
-                        # 调用批量识别服务
+                        # 调用批量识别服务，传递question_id参数
                         result = RecognitionService.trigger_batch_recognition(
                             exam_id=selected_exam_id,
                             mode=ocr_mode,
-                            user_id=current_user_id
+                            user_id=current_user_id,
+                            question_id=selected_question_id
                         )
                         
                         # 获取task_id
@@ -222,9 +250,9 @@ class DashboardUIComponents:
                 # 评分模式选择
                 grade_mode = st.selectbox(
                     "选择评分模式", 
-                    ["api", "remote", "local"],
+                    ["local", "remote", "api"],
                     index=0,  # 默认选择api
-                    help="api: 云端API, remote: 远程服务器, local: 本地GPU",
+                    help="local: 本地GPU模式，remote: 远程服务器，api: 云端API",
                     key="grade_mode_selector"
                 )
                 st.caption(f"💡 当前评分模式: {grade_mode}")
@@ -233,13 +261,14 @@ class DashboardUIComponents:
                 if st.button("🚀 启动批量评分", key="start_batch_grade", use_container_width=True):
                     try:
                         current_user_id = AuthManager.get_current_user_id()
-                        logger.info(f"用户{current_user_id}启动批量评分 exam_id={selected_exam_id}, mode={grade_mode}")
+                        logger.info(f"用户{current_user_id}启动批量评分 exam_id={selected_exam_id}, mode={grade_mode}, question_id={selected_question_id}")
                         
-                        # 使用异步API调用
+                        # 使用异步API调用，传递question_id参数
                         result = GradingService.trigger_batch_grading(
                                 exam_id=selected_exam_id,
                                 mode=grade_mode,
-                                user_id=current_user_id
+                                user_id=current_user_id,
+                                question_id=selected_question_id
                         )
                         
                         # 获取task_id

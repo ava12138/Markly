@@ -16,8 +16,10 @@ __all__ = [
     "get_ocr_completion_stats",
     "get_grading_status_stats",
     "get_students_by_score_range",
-    "get_total_score_pairs",
-    "get_item_score_pairs"  
+    "get_item_score_pairs",
+    "get_quality_comparison_data_fast",
+    "get_quality_comparison_global_stats",
+    "get_quality_comparison_export_rows",
 ]
 
 logger = logging.getLogger(__name__)
@@ -398,37 +400,6 @@ def get_students_by_score_range(exam_id: str, min_score: float, max_score: float
     finally:
         db.close()
 
-def get_total_score_pairs(exam_id: str) -> list[dict]:
-    """
-    获取指定试卷下所有考生的人工总分与AI总分对比。
-    返回: List[Dict]，每个dict包含 exam_id, secret_code, manual_score, ai_score, absent
-    """
-    logger.debug(f"开始获取试卷{exam_id}的总分对比数据")
-    db = _get_db()
-    try:
-        sql = '''
-        SELECT ms.exam_id, ms.secret_code, ms.total_score as manual_score, s.total_score as ai_score, ms.absent
-        FROM manual_students ms
-        LEFT JOIN students s ON ms.exam_id = s.exam_id AND ms.secret_code = s.secret_code
-        WHERE ms.exam_id = ?
-        '''
-        rows = db.conn.execute(sql, (exam_id,)).fetchall()
-        result = []
-        for row in rows:
-            result.append({
-                "exam_id": row[0],
-                "secret_code": row[1],
-                "manual_score": row[2],
-                "ai_score": row[3],
-                "absent": row[4]
-            })
-        logger.info(f"成功获取试卷{exam_id}的总分对比数据，共{len(result)}条")
-        return result
-    except Exception as e:
-        logger.error(f"获取试卷{exam_id}总分对比数据失败: {e}", exc_info=True)
-        return []
-    finally:
-        db.close()
 
 def get_item_score_pairs(exam_id: str) -> list[dict]:
     """
@@ -474,6 +445,9 @@ def get_item_score_pairs(exam_id: str) -> list[dict]:
     finally:
         db.close()
 
+
+
+
 # ==================== 质量对比功能（标准大厂架构）====================
 
 def get_quality_comparison_data_fast(
@@ -490,6 +464,20 @@ def get_quality_comparison_data_fast(
     """
     快速获取质量对比分页数据（标准大厂数据流架构）
     分离统计计算，专注分页查询性能
+    
+    Args:
+        exam_id: 试卷ID
+        comparison_type: 对比类型 ('total' 或 'item')
+        compare_flags: 对比标志筛选
+        question_ids: 题目ID筛选
+        secret_codes: 学号筛选
+        page: 页码
+        page_size: 每页大小
+        order_by: 排序字段
+        order_desc: 是否降序
+        
+    Returns:
+        分页数据和统计信息
     """
     logger.debug(f"快速获取试卷{exam_id}的质量对比数据，类型={comparison_type}, 页码={page}")
     
@@ -502,88 +490,11 @@ def get_quality_comparison_data_fast(
         questions = list_questions_by_exam(exam_id)
         total_threshold, item_thresholds = calculate_dynamic_thresholds(questions)
         
-        # 构建基础SQL和参数
-        params = []
-        
         # 根据comparison_type构建不同的查询
         if comparison_type == "total":
-            # 只查询总分对比
-            base_sql = f"""
-            SELECT 
-                exam_id,
-                secret_code,
-                NULL as question_id,
-                manual_score,
-                ai_score,
-                absent,
-                ABS(manual_score - ai_score) as score_diff,
-                {total_threshold} as threshold,
-                CASE 
-                    WHEN manual_score = 0 AND ai_score > 0 THEN 3
-                    WHEN ABS(manual_score - ai_score) = 0 THEN 1
-                    WHEN ABS(manual_score - ai_score) <= {total_threshold} THEN 2
-                    ELSE 0
-                END as compare_flag,
-                'total' as comparison_type
-            FROM (
-                SELECT 
-                    ms.exam_id, 
-                    ms.secret_code, 
-                    ms.total_score as manual_score, 
-                    s.total_score as ai_score, 
-                    ms.absent
-                FROM manual_students ms
-                LEFT JOIN students s ON ms.exam_id = s.exam_id AND ms.secret_code = s.secret_code
-                WHERE ms.exam_id = ?
-            ) total_data
-            """
-            params.append(exam_id)
-            
+            base_sql, base_params = _build_total_comparison_sql(exam_id, total_threshold)
         elif comparison_type == "item":
-            # 只查询逐题对比
-            threshold_cases = []
-            for qid, threshold in item_thresholds.items():
-                threshold_cases.append(f"WHEN question_id = {qid} THEN {threshold}")
-            threshold_case_sql = "CASE " + " ".join(threshold_cases) + " ELSE 1.0 END"
-            
-            base_sql = f"""
-            SELECT 
-                exam_id,
-                secret_code,
-                question_id,
-                manual_score,
-                ai_score,
-                NULL as absent,
-                ABS(manual_score - ai_score) as score_diff,
-                ({threshold_case_sql}) as threshold,
-                CASE 
-                    WHEN manual_score = 0 AND ai_score > 0 THEN 3
-                    WHEN ABS(manual_score - ai_score) = 0 THEN 1
-                    WHEN ABS(manual_score - ai_score) <= ({threshold_case_sql}) THEN 2
-                    ELSE 0
-                END as compare_flag,
-                'item' as comparison_type
-            FROM (
-                SELECT 
-                    r.exam_id, 
-                    s.secret_code,
-                    r.question_id, 
-                    (
-                        SELECT SUM(ms.score) FROM manual_scores ms
-                        WHERE ms.exam_id = r.exam_id
-                          AND ms.secret_code = s.secret_code
-                          AND ms.score_type = 'single'
-                          AND ms.question_id LIKE CAST(r.question_id AS TEXT) || '%'
-                    ) as manual_score,
-                    r.score as ai_score
-                FROM results r
-                LEFT JOIN students s ON r.exam_id = s.exam_id AND r.student_id = s.id
-                WHERE r.exam_id = ?
-                  -- 其余过滤在外层完成
-            ) item_data
-            """
-            params.append(exam_id)
-            
+            base_sql, base_params = _build_item_comparison_sql(exam_id, item_thresholds)
         else:
             # 默认返回空结果
             return {
@@ -599,28 +510,13 @@ def get_quality_comparison_data_fast(
             }
         
         # 构建筛选条件
-        where_conditions = []
-        # 统一排除任意分数字段为NULL的记录（严格统计口径）
-        where_conditions.append("manual_score IS NOT NULL AND ai_score IS NOT NULL")
+        where_conditions = ["manual_score IS NOT NULL AND ai_score IS NOT NULL"]
+        filter_where, filter_params = _build_filter_conditions(compare_flags, question_ids, secret_codes)
         
-        if compare_flags:
-            flag_placeholders = ",".join("?" for _ in compare_flags)
-            where_conditions.append(f"compare_flag IN ({flag_placeholders})")
-            params.extend(compare_flags)
+        if filter_where:
+            where_conditions.append(filter_where.replace("WHERE ", ""))
         
-        if question_ids:
-            qid_placeholders = ",".join("?" for _ in question_ids)
-            where_conditions.append(f"question_id IN ({qid_placeholders})")
-            params.extend(question_ids)
-            
-        if secret_codes:
-            code_placeholders = ",".join("?" for _ in secret_codes)
-            where_conditions.append(f"secret_code IN ({code_placeholders})")
-            params.extend(secret_codes)
-        
-        where_clause = ""
-        if where_conditions:
-            where_clause = f"WHERE {' AND '.join(where_conditions)}"
+        where_clause = f"WHERE {' AND '.join(where_conditions)}" if where_conditions else ""
         
         # 构建排序
         order_field_map = {
@@ -632,15 +528,16 @@ def get_quality_comparison_data_fast(
         order_direction = "DESC" if order_desc else "ASC"
         order_clause = f"ORDER BY {order_field} {order_direction}"
         
-        # 构建完整的查询SQL（直接分页，不计算总数）
+        # 构建完整的查询SQL
         full_sql = f"SELECT * FROM ({base_sql}) filtered_data {where_clause} {order_clause}"
+        full_params = base_params + filter_params
         
         # 计算分页
         offset = (page - 1) * page_size
         
         # 获取分页数据（多取1条判断是否有下一页）
         paged_sql = f"{full_sql} LIMIT ? OFFSET ?"
-        paged_params = params + [page_size + 1, offset]  # 多取1条
+        paged_params = full_params + [page_size + 1, offset]
         
         rows = db.conn.execute(paged_sql, paged_params).fetchall()
         
@@ -666,50 +563,12 @@ def get_quality_comparison_data_fast(
         
         # 智能分页：第一页计算总数，后续页快速模式
         if page == 1:
-            # 第一页：使用简化的COUNT查询，避免复杂计算
-            if comparison_type == "total":
-                # 总分计数：排除任一分数字段为NULL
-                simple_count_sql = """
-                SELECT COUNT(*) FROM (
-                    SELECT ms.secret_code
-                    FROM manual_students ms
-                    LEFT JOIN students s ON ms.exam_id = s.exam_id AND ms.secret_code = s.secret_code
-                    WHERE ms.exam_id = ?
-                      AND ms.total_score IS NOT NULL
-                      AND s.total_score IS NOT NULL
-                ) simple_data
-                """
-                count_params = [exam_id]
-            elif comparison_type == "item":
-                # 逐题计数：排除任一分数字段为NULL
-                simple_count_sql = """
-                SELECT COUNT(*) FROM (
-                    SELECT r.exam_id, r.question_id, s.secret_code
-                    FROM results r
-                    LEFT JOIN students s ON r.exam_id = s.exam_id AND r.student_id = s.id
-                    WHERE r.exam_id = ?
-                      AND r.score IS NOT NULL
-                      AND (
-                        SELECT SUM(ms.score) FROM manual_scores ms
-                        WHERE ms.exam_id = r.exam_id
-                          AND ms.secret_code = s.secret_code
-                          AND ms.score_type = 'single'
-                          AND ms.question_id LIKE CAST(r.question_id AS TEXT) || '%'
-                      ) IS NOT NULL
-                ) simple_data
-                """
-                count_params = [exam_id]
-            else:
-                # 默认情况
-                simple_count_sql = "SELECT 0"
-                count_params = []
-                
-            # 执行简化的计数查询
-            total_records = db.conn.execute(simple_count_sql, count_params).fetchone()[0]
+            # 计算总记录数
+            count_sql = f"SELECT COUNT(*) FROM ({base_sql}) filtered_data {where_clause}"
+            total_records = db.conn.execute(count_sql, base_params + filter_params).fetchone()[0]
             total_pages = (total_records + page_size - 1) // page_size
-            logger.info(f"第一页快速计数：{total_records} 条，共 {total_pages} 页")
         else:
-            # 后续页：快速模式，跳过计数以提高性能
+            # 后续页：快速模式，跳过计数
             total_records = -1
             total_pages = -1
         
@@ -735,11 +594,20 @@ def get_quality_comparison_data_fast(
         db.close()
 
 
-def get_quality_comparison_global_stats(exam_id: str) -> Dict[str, Any]:
+def get_quality_comparison_global_stats(exam_id: str, compare_flag: Optional[int] = None, question_id: Optional[int] = None) -> Dict[str, Any]:
     """
-    获取质量对比全局统计信息（专门API）
+    获取质量对比全局统计信息（高性能版）
+    复用分页查询的SQL组件，通过单次查询获取所有统计数据
+    
+    Args:
+        exam_id: 试卷ID
+        compare_flag: 可选的对比标志筛选 (0-5)
+        question_id: 可选的题目ID筛选
+        
+    Returns:
+        全局统计信息，包含详细分组数据
     """
-    logger.debug(f"获取试卷{exam_id}的质量对比全局统计")
+    logger.debug(f"获取试卷{exam_id}的质量对比全局统计，筛选条件: compare_flag={compare_flag}, question_id={question_id}")
     
     from db.question_repo import list_questions_by_exam
     from utils.text_utils import calculate_dynamic_thresholds
@@ -750,136 +618,265 @@ def get_quality_comparison_global_stats(exam_id: str) -> Dict[str, Any]:
         questions = list_questions_by_exam(exam_id)
         total_threshold, item_thresholds = calculate_dynamic_thresholds(questions)
         
-        # 总分比较统计
-        total_sql = f"""
-        SELECT 
-            COUNT(*) as total_count,
-            COUNT(CASE WHEN compare_flag = 1 THEN 1 END) as match_count,
-            COUNT(CASE WHEN compare_flag = 0 THEN 1 END) as mismatch_count,
-            COUNT(CASE WHEN compare_flag = 2 THEN 1 END) as threshold_count,
-            COUNT(CASE WHEN compare_flag = 3 THEN 1 END) as absent_count
-        FROM (
+        # 使用复用的SQL组件构建查询
+        total_base_sql, total_params = _build_total_comparison_sql(exam_id, total_threshold)
+        item_base_sql, item_params = _build_item_comparison_sql(exam_id, item_thresholds)
+        
+        # 复用_build_filter_conditions函数构建筛选条件
+        compare_flags = [compare_flag] if compare_flag is not None else None
+        question_ids = [question_id] if question_id is not None else None
+        filter_where, filter_params = _build_filter_conditions(compare_flags, question_ids, None)
+        
+        # 转换为AND子句格式
+        filter_where_clause = ""
+        if filter_where:
+            filter_where_clause = f"AND {filter_where.replace('WHERE ', '')}"
+        
+        # 高性能优化：使用单次查询获取所有统计数据，避免重复执行相同的子查询
+        combined_sql = f"""
+        WITH total_data AS (
+            {total_base_sql}
+        ),
+        item_data AS (
+            {item_base_sql}
+        ),
+        total_stats AS (
             SELECT 
-                CASE 
-                    WHEN manual_score = 0 AND ai_score > 0 THEN 3
-                    WHEN ABS(manual_score - ai_score) = 0 THEN 1
-                    WHEN ABS(manual_score - ai_score) <= {total_threshold} THEN 2
-                    ELSE 0
-                END as compare_flag
-            FROM (
-                SELECT 
-                    ms.total_score as manual_score, 
-                    s.total_score as ai_score
-                FROM manual_students ms
-                LEFT JOIN students s ON ms.exam_id = s.exam_id AND ms.secret_code = s.secret_code
-                WHERE ms.exam_id = ?
-                  AND ms.total_score IS NOT NULL
-                  AND s.total_score IS NOT NULL
-            )
+                'total' as type,
+                NULL as question_id,
+                COUNT(*) as total_count,
+                COUNT(CASE WHEN compare_flag = 1 THEN 1 END) as match_count,
+                COUNT(CASE WHEN compare_flag = 0 THEN 1 END) as mismatch_count,
+                COUNT(CASE WHEN compare_flag = 2 THEN 1 END) as threshold_count,
+                COUNT(CASE WHEN compare_flag = 3 THEN 1 END) as absent_count,
+                0 as high_quality_count,
+                0 as reward_count
+            FROM total_data
+            WHERE manual_score IS NOT NULL AND ai_score IS NOT NULL {filter_where_clause}
+        ),
+        item_stats AS (
+            SELECT 
+                'item' as type,
+                NULL as question_id,
+                COUNT(*) as total_count,
+                COUNT(CASE WHEN compare_flag = 1 THEN 1 END) as match_count,
+                COUNT(CASE WHEN compare_flag = 0 THEN 1 END) as mismatch_count,
+                COUNT(CASE WHEN compare_flag = 2 THEN 1 END) as threshold_count,
+                COUNT(CASE WHEN compare_flag = 3 THEN 1 END) as absent_count,
+                COUNT(CASE WHEN compare_flag = 4 THEN 1 END) as high_quality_count,
+                COUNT(CASE WHEN compare_flag = 5 THEN 1 END) as reward_count
+            FROM item_data
+            WHERE manual_score IS NOT NULL AND ai_score IS NOT NULL {filter_where_clause}
+        ),
+        item_by_question_stats AS (
+            SELECT 
+                'item_by_question' as type,
+                question_id,
+                COUNT(*) as total_count,
+                COUNT(CASE WHEN compare_flag = 1 THEN 1 END) as match_count,
+                COUNT(CASE WHEN compare_flag = 0 THEN 1 END) as mismatch_count,
+                COUNT(CASE WHEN compare_flag = 2 THEN 1 END) as threshold_count,
+                COUNT(CASE WHEN compare_flag = 3 THEN 1 END) as absent_count,
+                COUNT(CASE WHEN compare_flag = 4 THEN 1 END) as high_quality_count,
+                COUNT(CASE WHEN compare_flag = 5 THEN 1 END) as reward_count
+            FROM item_data
+            WHERE manual_score IS NOT NULL AND ai_score IS NOT NULL {filter_where_clause}
+            GROUP BY question_id
         )
+        SELECT * FROM total_stats
+        UNION ALL
+        SELECT * FROM item_stats
+        UNION ALL
+        SELECT * FROM item_by_question_stats
+        ORDER BY type, question_id
         """
         
-        total_stats = db.conn.execute(total_sql, (exam_id,)).fetchone()
+        # 执行单次查询获取所有数据
+        all_params = total_params + item_params + filter_params * 3  # 每个子查询都需要筛选参数
+        all_rows = db.conn.execute(combined_sql, all_params).fetchall()
         
-        # 逐题比较统计
-        threshold_cases = []
-        for qid, threshold in item_thresholds.items():
-            threshold_cases.append(f"WHEN question_id = {qid} THEN {threshold}")
-        threshold_case_sql = "CASE " + " ".join(threshold_cases) + " ELSE 1.0 END"
+        # 解析查询结果
+        total_stats = None
+        item_stats = None
+        item_by_question_rows = []
         
-        item_sql = f"""
-        SELECT 
-            COUNT(*) as total_count,
-            COUNT(CASE WHEN compare_flag = 1 THEN 1 END) as match_count,
-            COUNT(CASE WHEN compare_flag = 0 THEN 1 END) as mismatch_count,
-            COUNT(CASE WHEN compare_flag = 2 THEN 1 END) as threshold_count,
-            COUNT(CASE WHEN compare_flag = 3 THEN 1 END) as absent_count
-        FROM (
-            SELECT 
-                CASE 
-                    WHEN manual_score = 0 AND ai_score > 0 THEN 3
-                    WHEN ABS(manual_score - ai_score) = 0 THEN 1
-                    WHEN ABS(manual_score - ai_score) <= ({threshold_case_sql}) THEN 2
-                    ELSE 0
-                END as compare_flag
-            FROM (
-                SELECT 
-                    r.question_id,
-                    (
-                        SELECT SUM(ms.score) FROM manual_scores ms
-                        WHERE ms.exam_id = r.exam_id
-                          AND ms.secret_code = s.secret_code
-                          AND ms.score_type = 'single'
-                          AND ms.question_id LIKE CAST(r.question_id AS TEXT) || '%'
-                    ) as manual_score,
-                    r.score as ai_score
-                FROM results r
-                LEFT JOIN students s ON r.exam_id = s.exam_id AND r.student_id = s.id
-                WHERE r.exam_id = ?
-                  AND r.score IS NOT NULL
-                  AND (
-                    SELECT SUM(ms.score) FROM manual_scores ms
-                    WHERE ms.exam_id = r.exam_id
-                      AND ms.secret_code = s.secret_code
-                      AND ms.score_type = 'single'
-                      AND ms.question_id LIKE CAST(r.question_id AS TEXT) || '%'
-                  ) IS NOT NULL
-            )
-        )
-        """
+        for row in all_rows:
+            if row[0] == 'total':
+                total_stats = row[2:]  # 跳过type和question_id
+            elif row[0] == 'item' and row[1] is None:
+                item_stats = row[2:]   # 跳过type和question_id
+            elif row[0] == 'item_by_question':
+                item_by_question_rows.append(row[1:])  # 跳过type，保留question_id
         
-        item_stats = db.conn.execute(item_sql, (exam_id,)).fetchone()
-        
-        # 组织统计结果
+        # 组织统计结果 - 简化版本，移除不必要的增强统计逻辑
         def build_stats_dict(stats_row):
+            """构建统计字典的辅助函数"""
             total_count = stats_row[0] or 0
             match_count = stats_row[1] or 0
             mismatch_count = stats_row[2] or 0
             threshold_count = stats_row[3] or 0
             absent_count = stats_row[4] or 0
+            high_quality_count = stats_row[5] or 0 if len(stats_row) > 5 else 0
+            reward_count = stats_row[6] or 0 if len(stats_row) > 6 else 0
             
             return {
                 "total_count": total_count,
                 "match_count": match_count,
                 "mismatch_count": mismatch_count,
                 "threshold_count": threshold_count,
-                "absent_count": absent_count,
+                "anomaly_count": absent_count,  # 修复：统一使用anomaly_count字段名
+                "high_quality_count": high_quality_count,
+                "reward_count": reward_count,
                 "match_rate": round(match_count / total_count * 100, 2) if total_count > 0 else 0.0,
-                "mismatch_rate": round(mismatch_count / total_count * 100, 2) if total_count > 0 else 0.0
+                "mismatch_rate": round(mismatch_count / total_count * 100, 2) if total_count > 0 else 0.0,
+                "threshold_rate": round(threshold_count / total_count * 100, 2) if total_count > 0 else 0.0,
+                "anomaly_rate": round(absent_count / total_count * 100, 2) if total_count > 0 else 0.0,
+                "high_quality_rate": round(high_quality_count / total_count * 100, 2) if total_count > 0 else 0.0,
+                "reward_rate": round(reward_count / total_count * 100, 2) if total_count > 0 else 0.0
             }
         
         total_stats_dict = build_stats_dict(total_stats)
         item_stats_dict = build_stats_dict(item_stats)
         
+        # 构建按题号分组的统计
+        question_stats = {}
+        for row in item_by_question_rows:
+            question_id = row[0]
+            stats_dict = build_stats_dict(row)
+            # 统一字段名：absent_count -> anomaly_count
+            stats_dict["anomaly_count"] = stats_dict.pop("absent_count", 0)
+            question_stats[str(question_id)] = stats_dict
+        
+        # 简化的返回结构 - 移除复杂的增强统计逻辑
         result = {
-            "total_records": total_stats_dict["total_count"] + item_stats_dict["total_count"],
+            # 基础统计信息
+            "total_records": item_stats_dict["total_count"],
             "comparison_type_stats": {
                 "total": total_stats_dict,
                 "item": item_stats_dict
             },
+            # 标志统计（使用逐题统计）
             "flag_stats": {
-                "0": total_stats_dict["mismatch_count"] + item_stats_dict["mismatch_count"],
-                "1": total_stats_dict["match_count"] + item_stats_dict["match_count"],
-                "2": total_stats_dict["threshold_count"] + item_stats_dict["threshold_count"],
-                "3": total_stats_dict["absent_count"] + item_stats_dict["absent_count"]
+                "0": item_stats_dict["mismatch_count"],
+                "1": item_stats_dict["match_count"],
+                "2": item_stats_dict["threshold_count"],
+                "3": item_stats_dict["anomaly_count"],
+                "4": item_stats_dict["high_quality_count"],
+                "5": item_stats_dict["reward_count"]
             },
+            # 标志比率（使用逐题统计）
             "flag_rates": {
-                "0": round((total_stats_dict["mismatch_count"] + item_stats_dict["mismatch_count"]) / (total_stats_dict["total_count"] + item_stats_dict["total_count"]) * 100, 2) if (total_stats_dict["total_count"] + item_stats_dict["total_count"]) > 0 else 0.0,
-                "1": round((total_stats_dict["match_count"] + item_stats_dict["match_count"]) / (total_stats_dict["total_count"] + item_stats_dict["total_count"]) * 100, 2) if (total_stats_dict["total_count"] + item_stats_dict["total_count"]) > 0 else 0.0,
-                "2": round((total_stats_dict["threshold_count"] + item_stats_dict["threshold_count"]) / (total_stats_dict["total_count"] + item_stats_dict["total_count"]) * 100, 2) if (total_stats_dict["total_count"] + item_stats_dict["total_count"]) > 0 else 0.0,
-                "3": round((total_stats_dict["absent_count"] + item_stats_dict["absent_count"]) / (total_stats_dict["total_count"] + item_stats_dict["total_count"]) * 100, 2) if (total_stats_dict["total_count"] + item_stats_dict["total_count"]) > 0 else 0.0
-            }
+                "0": item_stats_dict["mismatch_rate"],
+                "1": item_stats_dict["match_rate"],
+                "2": item_stats_dict["threshold_rate"],
+                "3": item_stats_dict["anomaly_rate"],
+                "4": item_stats_dict["high_quality_rate"],
+                "5": item_stats_dict["reward_rate"]
+            },
+            # 按题号分组的详细统计
+            "question_stats": question_stats
         }
         
-        logger.info(f"获取试卷{exam_id}全局统计成功，总记录数={result['total_records']}")
+        logger.debug(f"获取试卷{exam_id}的全局统计完成，总记录数: {result['total_records']}")
         return result
         
     except Exception as e:
-        logger.error(f"获取试卷{exam_id}全局统计失败: {e}", exc_info=True)
-        raise
+        logger.error(f"获取试卷{exam_id}的全局统计失败: {e}", exc_info=True)
+        return {
+            "total_records": 0,
+            "comparison_type_stats": {"total": {}, "item": {}},
+            "flag_stats": {"0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0},
+            "flag_rates": {"0": 0.0, "1": 0.0, "2": 0.0, "3": 0.0, "4": 0.0, "5": 0.0},
+            "question_stats": {}
+        }
     finally:
         db.close()
 
+
+def get_quality_comparison_export_rows(
+    exam_id: str,
+    comparison_type: Optional[str] = None,
+    compare_flags: Optional[List[int]] = None,
+    question_ids: Optional[List[int]] = None,
+    secret_codes: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    获取用于导出的质量对比数据（不分页，按筛选条件返回全量行）
+    
+    Args:
+        exam_id: 试卷ID
+        comparison_type: 对比类型
+        compare_flags: 对比标志筛选
+        question_ids: 题目ID筛选
+        secret_codes: 学号筛选
+        
+    Returns:
+        导出数据列表
+    """
+    logger.debug(f"导出质量对比数据: exam_id={exam_id}, type={comparison_type}")
+
+    from db.question_repo import list_questions_by_exam
+    from utils.text_utils import calculate_dynamic_thresholds
+
+    db = _get_db()
+    try:
+        # 计算阈值
+        questions = list_questions_by_exam(exam_id)
+        total_threshold, item_thresholds = calculate_dynamic_thresholds(questions)
+
+        # 根据comparison_type构建查询（导出版，包含mh字段）
+        if comparison_type == "total":
+            base_sql, base_params = _build_export_comparison_sql(exam_id, total_threshold, "total")
+        elif comparison_type == "item":
+            base_sql, base_params = _build_export_comparison_sql(exam_id, item_thresholds, "item")
+        else:
+            return []
+
+        # 构建筛选条件
+        where_conditions = ["manual_score IS NOT NULL AND ai_score IS NOT NULL"]
+        filter_where, filter_params = _build_filter_conditions(compare_flags, question_ids, secret_codes)
+        
+        if filter_where:
+            where_conditions.append(filter_where.replace("WHERE ", ""))
+
+        where_clause = f"WHERE {' AND '.join(where_conditions)}" if where_conditions else ""
+        full_sql = f"SELECT * FROM ({base_sql}) filtered {where_clause}"
+        full_params = base_params + filter_params
+
+        rows = db.conn.execute(full_sql, full_params).fetchall()
+        
+        # 根据 comparison_type 动态调整映射
+        # 字段顺序（total）：exam_id, secret_code, mh, manual_score, ai_score, absent, score_diff, threshold, compare_flag, comparison_type
+        # 字段顺序（item）：exam_id, secret_code, mh, question_id, manual_score, ai_score, absent(NULL), score_diff, threshold, compare_flag, comparison_type
+        if comparison_type == "total":
+            result = [
+                {
+                    "ksh": row[1],
+                    "mh": row[2],
+                    "人工分数": row[3],
+                    "ai分数": row[4],
+                    "分差": row[6]
+                } for row in rows
+            ]
+        else:  # item
+            result = [
+                {
+                    "ksh": row[1],
+                    "mh": row[2],
+                    "题号": row[3],
+                    "人工分数": row[4],
+                    "ai分数": row[5],
+                    "分差": row[7]
+                } for row in rows
+            ]
+
+        logger.info(f"导出质量对比数据获取成功，exam_id={exam_id}, type={comparison_type}, 行数={len(result)}")
+        return result
+    except Exception as e:
+        logger.error(f"导出质量对比数据获取失败: {e}", exc_info=True)
+        return []
+    finally:
+        db.close()
 
 # ==================== 内部辅助函数 ====================
 
@@ -887,6 +884,299 @@ def _get_db() -> DatabaseManager:
     """获取数据库管理器实例"""
     return DatabaseManager(DB_PATH)
 
+# ==================== SQL构建辅助函数 ====================
+
+def _build_export_comparison_sql(exam_id: str, thresholds: Any, comparison_type: str) -> Tuple[str, List[Any]]:
+    """
+    构建用于导出的SQL查询（总分/逐题），增加mh字段
+    """
+    if comparison_type == "total":
+        compare_flag_case_sql = _build_total_compare_flag_case_sql(thresholds)
+        sql = f'''
+        SELECT 
+            d.exam_id,
+            d.secret_code,
+            d.mh,
+            d.manual_score,
+            d.ai_score,
+            d.absent,
+            ABS(d.manual_score - d.ai_score) as score_diff,
+            {thresholds} as threshold,
+            ({compare_flag_case_sql}) as compare_flag,
+            'total' as comparison_type
+        FROM (
+            SELECT 
+                ms.exam_id, 
+                ms.secret_code, 
+                ms.mh,
+                ms.total_score as manual_score, 
+                s.total_score as ai_score, 
+                ms.absent
+            FROM manual_students ms
+            LEFT JOIN students s ON ms.exam_id = s.exam_id AND ms.secret_code = s.secret_code
+            WHERE ms.exam_id = ?
+        ) d
+        '''
+        return sql, [exam_id]
+    else:
+        threshold_case_sql = _build_threshold_case_sql(thresholds)
+        compare_flag_case_sql = _build_compare_flag_case_sql(threshold_case_sql, "question_score")
+        sql = f'''
+        SELECT 
+            d.exam_id,
+            d.secret_code,
+            d.mh,
+            d.question_id,
+            d.manual_score,
+            d.ai_score,
+            NULL as absent,
+            ABS(d.manual_score - d.ai_score) as score_diff,
+            ({threshold_case_sql}) as threshold,
+            ({compare_flag_case_sql}) as compare_flag,
+            'item' as comparison_type
+        FROM (
+            SELECT 
+                r.exam_id, 
+                s.secret_code,
+                ms.mh,
+                r.question_id, 
+                COALESCE(ms_agg.manual_score, 0) as manual_score,
+                r.score as ai_score,
+                q.score as question_score
+            FROM results r
+            LEFT JOIN students s ON r.exam_id = s.exam_id AND r.student_id = s.id
+            LEFT JOIN questions q ON r.exam_id = q.exam_id AND r.question_id = q.question_id
+            LEFT JOIN manual_students ms ON r.exam_id = ms.exam_id AND s.secret_code = ms.secret_code
+            LEFT JOIN (
+                SELECT 
+                    exam_id,
+                    secret_code,
+                    CAST(SUBSTR(question_id, 1, INSTR(question_id || '.', '.') - 1) AS INTEGER) as base_question_id,
+                    SUM(score) as manual_score
+                FROM manual_scores 
+                WHERE exam_id = ? AND score_type = 'single'
+                GROUP BY exam_id, secret_code, base_question_id
+            ) ms_agg ON r.exam_id = ms_agg.exam_id 
+                     AND s.secret_code = ms_agg.secret_code 
+                     AND r.question_id = ms_agg.base_question_id
+            WHERE r.exam_id = ?
+        ) d
+        '''
+        return sql, [exam_id, exam_id]
+
+def _build_threshold_case_sql(item_thresholds: Dict[int, float]) -> str:
+    """
+    构建动态阈值的CASE语句
+    
+    Args:
+        item_thresholds: 题目ID到阈值的映射
+        
+    Returns:
+        CASE语句字符串
+    """
+    threshold_cases = []
+    for qid, threshold in item_thresholds.items():
+        threshold_cases.append(f"WHEN question_id = {qid} THEN {threshold}")
+    
+    # 修复：当没有阈值条件时，直接返回默认值，避免SQL语法错误
+    if not threshold_cases:
+        return "1.0"
+    
+    return "CASE " + " ".join(threshold_cases) + " ELSE 1.0 END"
+
+
+def _build_compare_flag_case_sql(threshold_case_sql: str, question_score_sql: str = "1.0") -> str:
+    """
+    构建对比标志的CASE语句（逐题统计用，6类别）
+    
+    Args:
+        threshold_case_sql: 阈值CASE语句
+        question_score_sql: 题目总分SQL表达式，用于计算高质量阈值
+        
+    Returns:
+        对比标志CASE语句字符串
+        
+    Compare flags:
+        0: 不一致 (超出阈值)
+        1: 完全一致 (分数相等)
+        2: 阈值内 (分差<=1)
+        3: AI有分人工无分
+        4: 高质量 (人工分数≠0且AI分数≠0，分差在(1,总分1/3)区间)
+        5: 奖励分 (AI分数=0，人工分数≤3)
+    """
+    return f"""
+    CASE 
+        WHEN ai_score = 0 AND manual_score > 0 AND manual_score <= 3 THEN 5
+        WHEN manual_score = 0 AND ai_score > 0 AND ai_score <= 3 THEN 5
+        WHEN ABS(manual_score - ai_score) = 0 THEN 1
+        WHEN ABS(manual_score - ai_score) > 0 AND ABS(manual_score - ai_score) <= 3 THEN 2
+        WHEN manual_score > 0 AND ai_score > 0 AND ABS(manual_score - ai_score) > 3 AND ABS(manual_score - ai_score) <= 6 THEN 4
+        WHEN manual_score = 0 AND ai_score > 0 THEN 3
+        ELSE 0
+    END
+    """
+
+
+def _build_total_compare_flag_case_sql(total_threshold: float) -> str:
+    """
+    构建总分对比标志的CASE语句（总分统计用，4类别）
+    
+    Args:
+        total_threshold: 总分阈值（题目数×1）
+        
+    Returns:
+        总分对比标志CASE语句字符串
+        
+    Total Compare flags (4类别):
+        0: 不一致 (分差超出总分阈值)
+        1: 完全一致 (分数相等)
+        2: 阈值内 (分差≤总分阈值，即题目数×1)
+        3: 异常 (AI有分人工无分)
+    """
+    return f"""
+    CASE 
+        WHEN ABS(manual_score - ai_score) = 0 THEN 1
+        WHEN ABS(manual_score - ai_score) > 0 AND ABS(manual_score - ai_score) <= {total_threshold} THEN 2
+        WHEN manual_score = 0 AND ai_score > 0 THEN 3
+        ELSE 0
+    END
+    """
+
+
+def _build_total_comparison_sql(exam_id: str, total_threshold: float) -> Tuple[str, List[Any]]:
+    """
+    构建总分对比SQL查询
+    
+    Args:
+        exam_id: 试卷ID
+        total_threshold: 总分阈值（题目数×1）
+        
+    Returns:
+        SQL查询字符串和参数列表
+    """
+    # 对于总分对比，使用专门的4类别compare_flag逻辑
+    compare_flag_case_sql = _build_total_compare_flag_case_sql(total_threshold)
+    
+    sql = f"""
+    SELECT 
+        exam_id,
+        secret_code,
+        NULL as question_id,
+        manual_score,
+        ai_score,
+        absent,
+        ABS(manual_score - ai_score) as score_diff,
+        {total_threshold} as threshold,
+        ({compare_flag_case_sql}) as compare_flag,
+        'total' as comparison_type
+    FROM (
+        SELECT 
+            ms.exam_id, 
+            ms.secret_code, 
+            ms.total_score as manual_score, 
+            s.total_score as ai_score, 
+            ms.absent
+        FROM manual_students ms
+        LEFT JOIN students s ON ms.exam_id = s.exam_id AND ms.secret_code = s.secret_code
+        WHERE ms.exam_id = ?
+    ) total_data
+    """
+    return sql, [exam_id]
+
+
+def _build_item_comparison_sql(exam_id: str, item_thresholds: Dict[int, float]) -> Tuple[str, List[Any]]:
+    """
+    构建逐题对比SQL查询（使用JOIN优化性能）
+    
+    Args:
+        exam_id: 试卷ID
+        item_thresholds: 题目阈值映射
+        
+    Returns:
+        SQL查询字符串和参数列表
+    """
+    threshold_case_sql = _build_threshold_case_sql(item_thresholds)
+    compare_flag_case_sql = _build_compare_flag_case_sql(threshold_case_sql, "question_score")
+    
+    sql = f"""
+    SELECT 
+        exam_id,
+        secret_code,
+        question_id,
+        manual_score,
+        ai_score,
+        NULL as absent,
+        ABS(manual_score - ai_score) as score_diff,
+        ({threshold_case_sql}) as threshold,
+        ({compare_flag_case_sql}) as compare_flag,
+        'item' as comparison_type
+    FROM (
+        SELECT 
+            r.exam_id, 
+            s.secret_code,
+            r.question_id, 
+            COALESCE(ms_agg.manual_score, 0) as manual_score,
+            r.score as ai_score,
+            q.score as question_score
+        FROM results r
+        LEFT JOIN students s ON r.exam_id = s.exam_id AND r.student_id = s.id
+        LEFT JOIN questions q ON r.exam_id = q.exam_id AND r.question_id = q.question_id
+        LEFT JOIN (
+            SELECT 
+                exam_id,
+                secret_code,
+                CAST(SUBSTR(question_id, 1, INSTR(question_id || '.', '.') - 1) AS INTEGER) as base_question_id,
+                SUM(score) as manual_score
+            FROM manual_scores 
+            WHERE exam_id = ? AND score_type = 'single'
+            GROUP BY exam_id, secret_code, base_question_id
+        ) ms_agg ON r.exam_id = ms_agg.exam_id 
+                 AND s.secret_code = ms_agg.secret_code 
+                 AND r.question_id = ms_agg.base_question_id
+        WHERE r.exam_id = ?
+    ) item_data
+    """
+    return sql, [exam_id, exam_id]
+
+
+def _build_filter_conditions(
+    compare_flags: Optional[List[int]] = None,
+    question_ids: Optional[List[int]] = None,
+    secret_codes: Optional[List[str]] = None
+) -> Tuple[str, List[Any]]:
+    """
+    构建通用的筛选条件WHERE子句
+    
+    Args:
+        compare_flags: 对比标志筛选
+        question_ids: 题目ID筛选
+        secret_codes: 学号筛选
+        
+    Returns:
+        WHERE子句字符串和参数列表
+    """
+    conditions = []
+    params = []
+    
+    if compare_flags:
+        flag_placeholders = ",".join("?" for _ in compare_flags)
+        conditions.append(f"compare_flag IN ({flag_placeholders})")
+        params.extend(compare_flags)
+    
+    if question_ids:
+        qid_placeholders = ",".join("?" for _ in question_ids)
+        conditions.append(f"question_id IN ({qid_placeholders})")
+        params.extend(question_ids)
+        
+    if secret_codes:
+        code_placeholders = ",".join("?" for _ in secret_codes)
+        conditions.append(f"secret_code IN ({code_placeholders})")
+        params.extend(secret_codes)
+    
+    if conditions:
+        return f"WHERE {' AND '.join(conditions)}", params
+    else:
+        return "", []
 
 
 

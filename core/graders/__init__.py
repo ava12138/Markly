@@ -64,6 +64,20 @@ def clear_grader_cache():
     global _grader_cache
     _grader_cache.clear()
 
+def preload_local_grader(**kwargs) -> BaseGrader:
+    """
+    预加载本地阅卷器模型，便于服务启动后直接可用。
+
+    与 perform_grade 使用的阅卷器工厂保持一致，实例会被缓存，重复调用不会重复加载。
+    可通过环境变量配置模型：
+    - GRADE_LOCAL_MODEL_NAME
+    - GRADE_MAX_NEW_TOKENS
+    - GRADE_CONCURRENCY
+    """
+    grader = _get_grader("local", **kwargs)
+    logger.info("本地阅卷器已预加载完成。")
+    return grader
+
 def perform_grade(
     questions: List[Question],
     answers: List[str],
@@ -90,12 +104,22 @@ def perform_grade(
     Raises:
         Exception: 如果评分过程中发生错误。
     """
+    import time
+    
     if not questions or not answers:
         logger.warning("评分列表为空，无需执行。")
         return []
     
     if len(questions) != len(answers):
         raise ValueError("问题列表和答案列表的长度必须一致。")
+
+    # 开始计时
+    start_time = time.time()
+    total_questions = len(questions)
+    success_count = 0
+    failed_count = 0
+    
+    logger.info(f"开始批量评分: 共 {total_questions} 道题，使用 {mode} 模式")
 
     try:
         grader = _get_grader(mode, **kwargs)
@@ -110,7 +134,7 @@ def perform_grade(
         else:
             grading_tuples = grader.grade_single(questions, answers, task_id=task_id)
         
-        # 转换为GradeScore对象
+        # 转换为GradeScore对象并统计成功/失败
         grade_results = []
         for question_id, score, rationale in grading_tuples:
             grade_result = GradeScore(
@@ -119,10 +143,25 @@ def perform_grade(
                 grader_comment=rationale
             )
             grade_results.append(grade_result)
+            
+            # 统计成功/失败（如果评分理由包含错误信息则认为失败）
+            if "失败" in rationale or "错误" in rationale or "异常" in rationale:
+                failed_count += 1
+            else:
+                success_count += 1
         
-        logger.info("批量评分完成。")
+        # 计算耗时并记录统计信息
+        end_time = time.time()
+        duration = end_time - start_time
+        
+        logger.info(f"批量评分完成! 总计: {total_questions} 道题, 成功: {success_count}, 失败: {failed_count}, 耗时: {duration:.2f}秒")
         return grade_results
     except Exception as e:
-        logger.error(f"使用 {mode} 模式进行评分时发生严重错误: {e}", exc_info=True)
+        # 计算耗时
+        end_time = time.time()
+        duration = end_time - start_time
+        failed_count = total_questions
+        
+        logger.error(f"批量评分失败! 总计: {total_questions} 道题, 成功: 0, 失败: {failed_count}, 耗时: {duration:.2f}秒, 错误: {e}", exc_info=True)
         # 重新抛出异常，让上层调用者（如UI）能够捕获并处理
-        raise 
+        raise

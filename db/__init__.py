@@ -13,8 +13,13 @@ core.db 包
 """
 import os
 from pathlib import Path
+from dotenv import load_dotenv
 
-# --- 数据库文件路径配置 ---
+# --- 加载环境变量 (.env) 并统一数据库文件路径配置 ---
+# 优先加载项目根目录的 .env，确保 EXAM_DB_PATH 等配置生效
+project_root = Path(__file__).parent.parent
+load_dotenv(project_root / ".env")
+
 # 默认为 /data/lzx/db/exam_data.db，可以通过环境变量覆盖
 DB_PATH_STR = os.environ.get("EXAM_DB_PATH", "/data/lzx/db/exam_data.db")
 DB_PATH = Path(DB_PATH_STR)
@@ -29,6 +34,8 @@ from .exam_repo import (
     get_exam_paper,
     list_exam_papers,
     exam_exists,
+    update_question_answer,
+    batch_update_question_answers,
 )
 from .image_repo import (
     list_images_by_exam,
@@ -46,9 +53,11 @@ from .result_repo import (
     get_average_score_for_question,
     get_result,
     get_results_by_student,
+    get_results_by_student_ids,
     get_results_by_question,
     get_student_completion_status,
     get_ungraded_results,
+    get_results_with_user_info,
     get_manual_score_for_student_question,
 )
 from .student_repo import (
@@ -69,9 +78,12 @@ from .misc_repo import (
     get_database_stats,
     deduplicate_images_for_exam,
     clear_mismatched_question_results,
-    clear_mismatched_results_for_quality_comparison,
+    clear_mismatched_results_with_filters,
     reset_table,
     clear_exam_results,
+    clear_results_by_question_and_score,
+    export_exam_scores_to_csv,
+    export_total_score_diff_to_txt,
 )
 from .question_repo import (
     list_questions_by_exam,
@@ -108,28 +120,27 @@ from .stats_repo import (
     get_ocr_completion_stats,
     get_grading_status_stats,
     get_students_by_score_range,
-    get_total_score_pairs,
     get_item_score_pairs,
-    get_quality_comparison_global_stats,
     get_quality_comparison_data_fast,
+    get_quality_comparison_global_stats,
+    get_quality_comparison_export_rows,
 )
 
 # --- 统一导出所有公共 API ---
 __all__ = [
     # --- 全局配置 ---
     "DB_PATH",
-    "DatabaseManager", # 仅在极少数高级场景下由 core 内部其他模块使用
-
+    "DatabaseManager",
     # --- 考试管理 (exam_repo) ---
     "save_exam_paper",
     "get_exam_paper",
     "list_exam_papers",
     "exam_exists",
-
+    "update_question_answer",
+    "batch_update_question_answers",
     # --- 问题管理 (question_repo) ---
     "list_questions_by_exam",
     "delete_questions_by_exam",
-
     # --- 学生管理 (student_repo) ---
     "create_student_if_not_exists",
     "list_students",
@@ -156,11 +167,11 @@ __all__ = [
     "get_average_score_for_question",
     "get_result",
     "get_results_by_student",
+    "get_results_by_student_ids",
     "get_results_by_question",
     "get_student_completion_status",
     "get_ungraded_results",
     "get_manual_score_for_student_question",
-
     # --- 用户管理 (user_repo) ---
     "create_user",
     "get_user_by_username",
@@ -170,7 +181,6 @@ __all__ = [
     "delete_user",
     "verify_password",
     "hash_password",
-
     # --- auth 管理 (auth_repo) ---
     "authenticate_user",
     "create_session",
@@ -178,13 +188,11 @@ __all__ = [
     "delete_session",
     "cleanup_expired_sessions",
     "get_user_by_session",
-
     # --- 历史记录 (grading_history_repo) ---
     "record_grading_operation",
     "get_grading_history",
     "get_user_grading_history",
     "get_question_grading_history",
-
     # --- 统计信息 (stats_repo) ---
     "get_system_overview_stats",
     "get_exam_detailed_stats",
@@ -192,19 +200,20 @@ __all__ = [
     "get_ocr_completion_stats",
     "get_grading_status_stats",
     "get_students_by_score_range",
-    "get_total_score_pairs",
     "get_item_score_pairs",
     "get_quality_comparison_global_stats",
     "get_quality_comparison_data_fast",
-
+    "get_quality_comparison_export_rows",
     # --- 其他/通用 (misc_repo) ---
     "initialize_database",
     "clear_exam_data",
     "get_database_stats",
     "deduplicate_images_for_exam",
     "clear_mismatched_question_results",
-    "clear_mismatched_results_for_quality_comparison",
+    "clear_mismatched_results_with_filters",
     "reset_table",
     "clear_exam_results",
-
-] 
+    "clear_results_by_question_and_score",
+    "export_exam_scores_to_csv",
+    "export_total_score_diff_to_txt",
+]

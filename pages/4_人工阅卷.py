@@ -24,9 +24,14 @@ if str(project_root) not in sys.path:
 
 from schemas import ExamPaper
 from services.session_service import SessionManager
+from ui.global_components import GlobalUIComponents
+
+# 确保最新的 GradingUIComponents 方法加载
+import importlib
+import ui.grading_components as grading_components_module
+importlib.reload(grading_components_module)
 from ui.grading_components import GradingUIComponents as GradingUI
 from ui.auth_components import AuthUIComponents as AuthUI
-from ui.global_components import GlobalUIComponents
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -34,7 +39,8 @@ logger = logging.getLogger(__name__)
 st.set_page_config(
     page_title="人工阅卷 - 按题目",
     page_icon="✍️",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
 # 添加CSS隐藏主页面的标题
@@ -82,7 +88,7 @@ def get_selected_paper(exam_id: str) -> Optional[ExamPaper]:
 
 def display_grade_by_question_page():
     """
-    渲染“按题目阅卷”模式的页面
+    渲染"按题目阅卷"模式的页面
     """
     st.title("人工阅卷 - 按题目")
     
@@ -101,11 +107,44 @@ def display_grade_by_question_page():
     
     selected_paper = get_selected_paper(selected_exam_id)
     
-    # 2. 从会话状态中获取模型配置
+    # 2. 分数筛选功能
+    score_filter = None
+    text_filter = None
+    if selected_paper:
+        st.markdown("---")
+        score_filter = st.number_input(
+            "按分数筛选（留空显示所有）",
+            min_value=0.0,
+            max_value=100.0,
+            value=None,
+            step=0.5,
+            key="score_filter_input",
+            help="输入分数显示该题目得此分数的学生，留空显示所有学生"
+        )
+        # 新增：识别文本模糊筛选
+        text_filter_input = st.text_input(
+            "按识别文本模糊筛选（留空显示所有）",
+            value="",
+            key="text_filter_input",
+            help="输入关键字进行模糊匹配（不区分大小写），例如：公式、答案片段等"
+        )
+        text_filter = text_filter_input.strip() if text_filter_input else None
+    
+    # 3. 从会话状态中获取模型配置
     ocr_mode = st.session_state.current_ocr_mode
     grader_mode = st.session_state.current_grader_mode
     
     if selected_paper:
+        # 将筛选参数传递给UI组件
+        if hasattr(st.session_state, 'grading_by_question_mode'):
+            st.session_state.grading_by_question_mode["score_filter"] = score_filter
+            st.session_state.grading_by_question_mode["text_filter"] = text_filter
+        
+        if hasattr(GradingUI, "display_manual_grading_sidebar"):
+            GradingUI.display_manual_grading_sidebar()
+        else:
+            logger.warning("GradingUI.display_manual_grading_sidebar 未找到，已跳过侧边栏清理控件。")
+        
         GradingUI.display_question_grading_ui(
             selected_paper,
             ocr_mode,

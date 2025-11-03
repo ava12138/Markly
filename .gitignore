@@ -3,6 +3,8 @@ __pycache__/
 *.py[codz]
 *$py.class
 
+scores_Z13GS2.csv
+
 # C extensions
 *.so
 database.md

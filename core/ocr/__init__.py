@@ -5,7 +5,7 @@ OCR识别器工厂
 import asyncio
 import logging
 import os
-from typing import  Optional, List
+from typing import  Optional, List, Dict, Any
 from .base import BaseOCRRecognizer
 from PIL import Image
 from core.prompts import OcrPrompts
@@ -41,7 +41,8 @@ else:
 if not RECOGNIZER_MAP:
     logger.error("无法导入任何OCR识别器，系统将无法正常工作")
 else:
-    logger.info(f"可用OCR识别器: {list(RECOGNIZER_MAP.keys())}")
+    if os.getenv("OCR_LOG_AVAILABLE_ONCE", "1") == "1":
+        logger.info(f"可用OCR识别器: {list(RECOGNIZER_MAP.keys())}")
 
 # 默认提示词（针对试卷文字优化）
 _DEFAULT_PROMPT = (
@@ -55,6 +56,8 @@ _DEFAULT_PROMPT = (
 __all__ = [
     "RECOGNIZER_MAP",
     "perform_ocr",
+    "perform_ocr_by_ids",
+    "perform_ocr_batch_by_exam",
 ]
 
 def perform_ocr(
@@ -98,6 +101,53 @@ def perform_ocr(
         raise
 
 
+def perform_ocr_by_ids(
+    exam_id: str,
+    student_id: int,
+    question_id: int,
+    mode: str,
+    *,
+    question_type: Optional[str] = None,
+) -> str:
+    """按 exam_id/student_id/question_id 执行 OCR。
+
+    - remote: 调用 FastAPI 远程微服务 by_ids
+    - local: 读取图片并复用 perform_ocr
+    """
+    try:
+        if mode == "remote":
+            from .providers.fastapi_remote import FastAPIRemoteRecognizer
+            client = FastAPIRemoteRecognizer()
+            text = client.recognize_by_ids(exam_id, student_id, question_id, question_type=question_type)
+            return postprocess_ocr(text, question_id=question_id, question_type=question_type) or "无法从图像中提取任何文字。"
+
+        # local 路径：读取图片再走现有流程
+        from core.image_manager import ImageManager
+        image_path = ImageManager.assign_image_to_question(exam_id, student_id, question_id)
+        if not image_path or not image_path.exists():
+            raise FileNotFoundError("无法找到对应的图片文件")
+        image = Image.open(image_path)
+        return perform_ocr(image, "local", question_type=question_type, question_id=question_id)
+    except Exception as exc:
+        logger.error("按ID OCR执行失败: %s", exc, exc_info=True)
+        raise
+
+
+def perform_ocr_batch_by_exam(
+    exam_id: str,
+    mode: str,
+) -> List[Dict[str, Any]]:
+    """按考试批量 OCR，返回 [{student_id, question_id, recognized_text}].
+
+    仅在 remote 模式下调用微服务；local 模式请继续使用现有批处理路径。
+    """
+    if mode != "remote":
+        raise ValueError("perform_ocr_batch_by_exam 仅支持 remote 模式。")
+
+    from .providers.fastapi_remote import FastAPIRemoteRecognizer
+    client = FastAPIRemoteRecognizer()
+    return client.recognize_batch_by_exam(exam_id)
+
 def perform_ocr_batch(
     images: List[Image.Image],
     mode: str,
@@ -121,6 +171,10 @@ def perform_ocr_batch(
     """
     if not images:
         return []
+    
+    # 记录批处理开始时间
+    import time
+    batch_start_time = time.time()
     
     # 处理默认参数
     if question_types is None:
@@ -172,11 +226,27 @@ def perform_ocr_batch(
         
         # 后处理
         processed_results = []
+        success_count = 0
+        failed_count = 0
+        
         for i, (result, question_id, question_type) in enumerate(zip(results, question_ids, question_types)):
             processed_result = postprocess_ocr(result, question_id=question_id, question_type=question_type)
-            processed_results.append(processed_result or "无法从图像中提取任何文字。")
+            final_result = processed_result or "无法从图像中提取任何文字。"
+            processed_results.append(final_result)
+            
+            # 统计成功/失败
+            if final_result != "无法从图像中提取任何文字。" and not final_result.startswith("处理失败"):
+                success_count += 1
+            else:
+                failed_count += 1
         
-        logger.info(f"批量OCR识别完成，共处理 {len(images)} 张图片")
+        # 计算批处理总耗时
+        batch_end_time = time.time()
+        batch_duration = batch_end_time - batch_start_time
+        
+        # 记录批处理完成统计（参考grader的格式）
+        logger.info(f"✅ 批量OCR识别完成 - 成功: {success_count}, 失败: {failed_count}, 总计: {len(images)}, 耗时: {batch_duration:.2f}秒")
+        
         return processed_results
         
     except Exception as exc:
@@ -210,6 +280,7 @@ def _get_recognizer(mode: str = "remote", **kwargs) -> BaseOCRRecognizer:
             raise RuntimeError("无法导入任何OCR识别器，请检查环境配置")
     
     recognizer_class = RECOGNIZER_MAP.get(mode)
+    logger.info(f"识别器模式: {mode}, 识别器类: {recognizer_class}")
     if not recognizer_class:
         available_modes = list(RECOGNIZER_MAP.keys())
         raise ValueError(f"未知的OCR识别器模式: '{mode}'. 可用模式: {available_modes}")

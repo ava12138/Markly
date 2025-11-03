@@ -22,6 +22,7 @@ sys.path.insert(0, str(project_root))
 from db import (
     DB_PATH,
     DatabaseManager,
+    exam_exists,
     batch_update_students_total_score,
     clear_exam_data,
     clear_exam_results,
@@ -42,9 +43,11 @@ from db import (
     reset_table,
     save_exam_paper,
     scan_and_insert_images,
+    export_exam_scores_to_csv,
+    export_total_score_diff_to_txt,
 )
 from schemas import ExamPaper, Question, UserCreate
-from db.misc_repo import clear_scores_and_comments
+from db.misc_repo import clear_scores_and_comments, update_question_fields, update_questions_from_json
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -100,203 +103,270 @@ def cmd_scan_images(args):
     
     db = None
     try:
+        # 确保数据库连接与表结构已准备好
         db = DatabaseManager(DB_PATH)
-        with db.conn:
-            scan_and_insert_images(db, exam_id, root_path)
+
+        # 扫描前记录当前图片数量
+        before_count = len(list_images_by_exam(exam_id))
+
+        # 执行扫描入库（内部已使用 UNIQUE + INSERT OR IGNORE 防重复）
+        processed_count = scan_and_insert_images(exam_id, root_path)
+
+        # 扫描后记录图片数量，用差值表示新增条数
+        after_count = len(list_images_by_exam(exam_id))
+        new_count = max(after_count - before_count, 0)
+        skipped_count = max(processed_count - new_count, 0)
+
         print(f"图片扫描完成: {exam_id} <- {root_path}")
+        print(f"扫描总数: {processed_count}，新增: {new_count}，已存在跳过: {skipped_count}")
     except Exception as e:
-        print(f"扫描失败: {e}")
-        logger.error(f"图片扫描失败: {e}", exc_info=True)
+        logger.error(f"扫描图片失败: {e}", exc_info=True)
+        print(f"错误：扫描图片失败，请查看日志。")
     finally:
         if db:
             db.close()
 
 
 def cmd_list_papers(args):
-    """列出所有试卷模板"""
-    papers = list_exam_papers()
-    if not papers:
-        print("数据库中暂无试卷模板")
-        return
-    
-    print(f"共找到 {len(papers)} 套试卷模板:")
-    for paper_id, paper in papers.items():
-        print(f"  {paper_id}: {paper.name} ({len(paper.questions)} 题, {paper.total_score} 分)")
+    """列出所有试卷"""
+    try:
+        papers = list_exam_papers()
+        if not papers:
+            print("暂无试卷记录。")
+            return
+        print("试卷列表：")
+        for p in papers:
+            print(f"- {p.id}: {p.name}")
+    except Exception as e:
+        logger.error(f"列出试卷失败: {e}", exc_info=True)
+        print("错误：无法列出试卷，请查看日志。")
 
 
 def cmd_show_exam(args):
-    """显示指定考试的详细信息"""
+    """显示考试详情及相关信息"""
     exam_id = args.exam_id
 
-    # --- 模式一: 获取特定图片路径 (互斥) ---
-    if args.get_image_path:
-        if not (args.secret_code and args.question_id):
-            print("错误: 使用 --get-image-path 需要同时提供 --secret-code 和 --question-id")
-            return
-        path = get_student_question_image(exam_id, args.secret_code, args.question_id)
-        if path:
-            print(f"密号 {args.secret_code} 第 {args.question_id} 题的图片路径：\n{path}")
-        else:
-            print(f"未找到密号 {args.secret_code} 第 {args.question_id} 题的图片。")
-        return
-
-    # --- 模式二: 显示平均分 (互斥) ---
-    if args.avg_score:
-        if args.question_id:
-            avg_score = get_average_score_for_question(exam_id, args.question_id)
-            print(f"--- 考试 '{exam_id}' / 题目ID {args.question_id} 平均分 ---")
-            print(f"{avg_score:.2f} 分")
-        else:
-            avg_total_score = get_average_total_score_for_exam(exam_id)
-            print(f"--- 考试 '{exam_id}' 总平均分 ---")
-            print(f"{avg_total_score:.2f} 分")
-        return
-        
-    # --- 模式三: 列出所有图片 (互斥) ---
-    if args.list_images:
-        images = list_images_by_exam(exam_id)
-        if not images:
-            print(f"考试 '{exam_id}' 中没有找到图片记录。")
-            return
-        
-        print(f"--- 考试 '{exam_id}' 的图片列表 (共 {len(images)} 条) ---")
-        for img in images[:20]:
-            print(f"  密号: {img['secret_code']}, 类型: {img['img_type']:<8}, 题号: {str(img['question_id']):<4}, 路径: {img['img_path']}")
-        if len(images) > 20:
-            print(f"  ... (共 {len(images)} 条记录)")
-        return
-
-    # --- 核心显示逻辑 ---
-    
-    # 默认显示概览
-    paper = get_exam_paper(exam_id)
-    if not paper:
-        print(f"未找到考试: {exam_id}")
-        return
-    
-    print(f"--- 考试 '{paper.name}' (ID: {paper.id}) 概览 ---")
-    print(f"描述: {paper.description}")
-    print(f"总分: {paper.total_score}")
-    student_count = count_students_per_exam(exam_id)
-    print(f"考生数量: {student_count}")
-    
-    # 根据参数附加显示详细信息
+    # 如果有 --questions 标记，则显示题目列表
     if args.questions:
-        questions = list_questions_by_exam(exam_id)
-        print(f"\n--- 题目列表 (共 {len(questions)} 题) ---")
-        for q in questions:
-            print(f"  ID: {q['question_id']:<3} | 类型: {q['question_type']:<12} | 分数: {q['score']:<5} | 内容: {q['content'][:50]}...")
+        try:
+            questions = list_questions_by_exam(exam_id)
+            if not questions:
+                print(f"考试 {exam_id} 没有题目。")
+                return
+            print(f"考试 {exam_id} 的题目列表：")
+            for q in questions:
+                print(f"- 题号 {q.id} | 分值 {q.score} | 类型 {q.question_type}")
+            return
+        except Exception as e:
+            logger.error(f"显示题目失败: {e}", exc_info=True)
+            print("错误：无法显示题目，请查看日志。")
+            return
 
+    # 如果有 --students 标记，则显示学生列表
     if args.students:
-        print(f"\n--- 考生列表 (共 {student_count} 人) ---")
-        if student_count > 0:
-            students = list_students(exam_id, limit=args.limit)
-            for student in students:
-                print(f"  ID: {student['id']:<5} | 密号: {student['secret_code']:<15} | 总分: {student['total_score']}")
-            if args.limit and student_count > args.limit:
-                print(f"  ... (仅显示前 {args.limit} 名考生)")
+        try:
+            students = list_students(exam_id)
+            if not students:
+                print(f"考试 {exam_id} 没有学生。")
+                return
+            print(f"考试 {exam_id} 的学生列表：")
+            # 如果指定了 --limit，则限制显示数量
+            display_count = args.limit if args.limit else len(students)
+            for s in students[:display_count]:
+                print(f"- ID {s.id} | 考生号 {s.secret_code} | 总分 {s.total_score}")
+            return
+        except Exception as e:
+            logger.error(f"显示学生失败: {e}", exc_info=True)
+            print("错误：无法显示学生，请查看日志。")
+            return
+
+    # 如果有 --list-images 标记，则显示图片列表
+    if args.list_images:
+        try:
+            images = list_images_by_exam(exam_id)
+            if not images:
+                print(f"考试 {exam_id} 没有图片。")
+                return
+            print(f"考试 {exam_id} 的图片列表：")
+            for img in images:
+                print(f"- 学生ID {img.student_id} | 题号 {img.question_id} | 路径 {img.file_path}")
+            return
+        except Exception as e:
+            logger.error(f"显示图片失败: {e}", exc_info=True)
+            print("错误：无法显示图片，请查看日志。")
+            return
+
+    # 如果有 --avg-score 标记，则显示平均分（可选 question_id 参数）
+    if args.avg_score:
+        try:
+            if args.question_id:
+                avg = get_average_score_for_question(exam_id, args.question_id)
+                print(f"考试 {exam_id} 题号 {args.question_id} 的平均分: {avg}")
+            else:
+                avg_total = get_average_total_score_for_exam(exam_id)
+                print(f"考试 {exam_id} 的平均总分: {avg_total}")
+            return
+        except Exception as e:
+            logger.error(f"计算平均分失败: {e}", exc_info=True)
+            print("错误：无法计算平均分，请查看日志。")
+            return
+
+    # `get-image-path` 功能
+    if args.get_image_path:
+        secret_code = args.secret_code
+        question_id = args.question_id
+        if not secret_code or not question_id:
+            print("错误：获取图片路径需要同时提供 --secret-code 和 --question-id")
+            return
+        try:
+            img_path = get_student_question_image(exam_id, secret_code, question_id)
+            if img_path:
+                print(f"图片路径: {img_path}")
+            else:
+                print("未找到对应的图片记录。")
+        except Exception as e:
+            logger.error(f"获取图片路径失败: {e}", exc_info=True)
+            print("错误：无法获取图片路径，请查看日志。")
+            return
 
 
 def cmd_update_scores(args):
-    """更新考生总分"""
+    """批量更新考生总分"""
     exam_id = args.exam_id
-    
+    db = None
     try:
-        count = batch_update_students_total_score(exam_id)
-        print(f"已更新 {count} 名学生的总分")
+        db = DatabaseManager(DB_PATH)
+        # 计算并更新所有学生的总分
+        updated_count = batch_update_students_total_score(exam_id)
+        print(f"已更新 {updated_count} 个学生的总分。")
     except Exception as e:
-        print(f"更新总分失败: {e}")
         logger.error(f"更新总分失败: {e}", exc_info=True)
+        print("错误：更新总分失败，请查看日志。")
+    finally:
+        if db:
+            db.close()
+
+
+def cmd_set_img_root(args):
+    """更新指定考试的图片根目录(img_root_path)"""
+    exam_id = args.exam_id
+    img_root = args.img_root
+    db = None
+    try:
+        db = DatabaseManager(DB_PATH)
+        sql = "UPDATE exams SET img_root_path = ? WHERE id = ?"
+        db.conn.execute(sql, (img_root, exam_id))
+        db.conn.commit()
+        print(f"已更新考试 {exam_id} 的图片根目录为: {img_root}")
+    except Exception as e:
+        logger.error(f"更新图片根目录失败: {e}", exc_info=True)
+        print("错误：更新图片根目录失败，请查看日志。")
+    finally:
+        if db:
+            db.close()
 
 
 def cmd_deduplicate_images(args):
-    """为指定考试清理重复的图片记录"""
+    """清理指定考试的重复图片记录"""
     exam_id = args.exam_id
-    print(f"正在为考试 '{exam_id}' 清理重复图片记录，请稍候...")
     try:
-        deleted_count = deduplicate_images_for_exam(exam_id)
-        if deleted_count > 0:
-            print(f"清理完成！成功删除了 {deleted_count} 条重复记录。")
-        else:
-            print("没有发现重复的图片记录。")
+        removed_count = deduplicate_images_for_exam(exam_id)
+        print(f"清理完成: 删除了 {removed_count} 条重复图片记录。")
     except Exception as e:
-        print(f"清理重复图片记录时出错: {e}")
         logger.error(f"清理重复图片失败: {e}", exc_info=True)
+        print("错误：清理重复图片失败，请查看日志。")
 
 
 def cmd_clear_exam(args):
-    """清除指定考试的所有数据"""
+    """清除考试数据"""
     exam_id = args.exam_id
-    if args.clear_results:
-        if not args.force:
-            confirm = input(f"警告：此操作将永久删除考试 '{exam_id}' 的所有结果！\n确定要继续吗？(y/N): ")
-            if confirm.lower() != 'y':
-                print("操作已取消。")
-                return
-        clear_exam_results(exam_id)
-        print(f"考试 '{exam_id}' 的所有结果已成功清除。")
-    elif args.clear_data:
-        if not args.force:
-            confirm = input(f"警告：此操作将永久删除考试 '{exam_id}' 的所有相关数据，包括题目、学生、图片和结果！\n确定要继续吗？(y/N): ")
-            if confirm.lower() != 'y':
-                print("操作已取消。")
-                return
-        clear_exam_data(exam_id)
-        print(f"考试 '{exam_id}' 的所有题目、学生、图片和结果数据已成功清除。")
+    clear_results = args.clear_results
+    clear_data = args.clear_data
+    force = args.force
 
-    print(f"操作成功完成。")
+    if not force:
+        print("警告: 此操作将永久删除数据！")
+        print("- 若使用 --clear-results，将删除指定考试的结果数据 (results)")
+        print("- 若使用 --clear-data，将删除指定考试的学生、图片及其他相关数据")
+        confirm = input("确认继续？(y/N): ")
+        if confirm.lower() != 'y':
+            print("操作已取消。")
+            return
+
+    try:
+        if clear_results:
+            clear_exam_results(exam_id)
+            print(f"已清除考试 {exam_id} 的结果数据。")
+        if clear_data:
+            clear_exam_data(exam_id)
+            print(f"已清除考试 {exam_id} 的基础数据。")
+        if not clear_results and not clear_data:
+            print("未指定清除范围，请使用 --clear-results 或 --clear-data。")
+    except Exception as e:
+        logger.error(f"清除数据失败: {e}", exc_info=True)
+        print("错误：清除数据失败，请查看日志。")
 
 
 def cmd_clear_mismatched_results(args):
-    """清除指定考试中不匹配的题目结果"""
+    """清理指定考试中不匹配的题目结果"""
     exam_id = args.exam_id
-    print(f"正在为考试 '{exam_id}' 清理不匹配的题目结果，请稍候...")
     try:
-        deleted_count = clear_mismatched_question_results(exam_id)
-        if deleted_count > 0:
-            print(f"清理完成！成功删除了 {deleted_count} 条不匹配的题目结果记录。")
-        else:
-            print("没有发现不匹配的题目结果记录。")
+        affected = clear_mismatched_question_results(exam_id)
+        print(f"清理完成: 共清除了 {affected} 条记录。")
     except Exception as e:
-        print(f"清理不匹配题目结果时出错: {e}")
-        logger.error(f"清理不匹配题目结果失败: {e}", exc_info=True)
+        logger.error(f"清理不匹配结果失败: {e}", exc_info=True)
+        print("错误：清理失败，请查看日志。")
 
 
 def cmd_clear_scores(args):
-    """
-    清理 results 表中的 score 和 grader_comment 字段。
-    支持按分数、题号、学生过滤，默认全部清理。
-    """
+    """清理 results 表中的 score 和 grader_comment 字段"""
     exam_id = args.exam_id
     score = args.score
     question_id = args.question_id
     student_id = args.student_id
     dry_run = args.dry_run
 
-    # 先统计将被影响的记录数
-    import sqlite3
-    where_clauses = ["exam_id = ?"]
-    params = [exam_id]
-    if score is not None:
-        where_clauses.append("score = ?")
-        params.append(score)
-    if question_id is not None:
-        where_clauses.append("question_id = ?")
-        params.append(question_id)
-    if student_id is not None:
-        where_clauses.append("student_id = ?")
-        params.append(student_id)
-    where_sql = " AND ".join(where_clauses)
-    sql_count = f"SELECT COUNT(*) FROM results WHERE {where_sql}"
-    with sqlite3.connect(DB_PATH) as conn:
-        cur = conn.cursor()
-        cur.execute(sql_count, params)
-        count = cur.fetchone()[0]
-    if dry_run:
-        print(f"[Dry Run] 将清理 {count} 条记录（不做实际更改）")
-        return
-    affected = clear_scores_and_comments(exam_id, score, question_id, student_id)
-    print(f"已清理 {affected} 条记录的 score 和 grader_comment 字段。")
+    db = None
+    try:
+        db = DatabaseManager(DB_PATH)
+        if dry_run:
+            # 显示将被清理的记录数
+            sql_count = "SELECT COUNT(*) FROM results WHERE exam_id = ?"
+            params = [exam_id]
+            if score is not None:
+                sql_count += " AND score = ?"
+                params.append(score)
+            if question_id is not None:
+                sql_count += " AND question_id = ?"
+                params.append(question_id)
+            if student_id is not None:
+                sql_count += " AND student_id = ?"
+                params.append(student_id)
+            count = db.conn.execute(sql_count, tuple(params)).fetchone()[0]
+            print(f"将清理 {count} 条记录 (dry-run)")
+            return
+        
+        # 实际清理
+        sql = "UPDATE results SET score = NULL, grader_comment = NULL WHERE exam_id = ?"
+        params = [exam_id]
+        if score is not None:
+            sql += " AND score = ?"
+            params.append(score)
+        if question_id is not None:
+            sql += " AND question_id = ?"
+            params.append(question_id)
+        if student_id is not None:
+            sql += " AND student_id = ?"
+            params.append(student_id)
+        cursor = db.conn.execute(sql, tuple(params))
+        affected = cursor.rowcount
+        print(f"已清理 {affected} 条记录。")
+    except Exception as e:
+        logger.error(f"清理分数失败: {e}", exc_info=True)
+        print("错误：清理失败，请查看日志。")
+    finally:
+        if db:
+            db.close()
 
 
 def cmd_clear_error_records(args):
@@ -304,147 +374,51 @@ def cmd_clear_error_records(args):
     exam_id = args.exam_id
     question_id = args.question_id
     clear_recognition = args.clear_recognition
-    
-    print(f"正在为考试 '{exam_id}' 清理包含错误信息的记录...")
-    
+    force = args.force
+
+    if not force:
+        print("警告: 此操作将永久删除错误记录！")
+        confirm = input("确认继续？(y/N): ")
+        if confirm.lower() != 'y':
+            print("操作已取消。")
+            return
+
     try:
-        db = DatabaseManager(DB_PATH)
-        with db.conn:
-            # 构建查询条件
-            where_clauses = ["exam_id = ?"]
-            params = [exam_id]
-            
-            if question_id is not None:
-                where_clauses.append("question_id = ?")
-                params.append(question_id)
-            
-            # 添加错误信息检测条件
-            error_keywords = [
-                "cuda out of memory", "out of memory", "memory", "error", 
-                "exception", "failed", "cuda", "gpu", "memory"
-            ]
-            
-            # 添加阅卷失败错误检测条件
-            grading_error_keywords = [
-                "阅卷失败", "API调用失败", "RequestTimeOut", "Request timed out",
-                "API响应不是有效的JSON格式", "解析错误", "无法解析JSON"
-            ]
-            
-            error_conditions = []
-            for keyword in error_keywords:
-                error_conditions.append("recognized_text LIKE ?")
-                params.append(f"%{keyword}%")
-            
-            # 添加对 grader_comment 中阅卷失败错误的检测
-            for keyword in grading_error_keywords:
-                error_conditions.append("grader_comment LIKE ?")
-                params.append(f"%{keyword}%")
-            
-            where_clauses.append(f"({' OR '.join(error_conditions)})")
-            
-            where_sql = " AND ".join(where_clauses)
-            
-            # 先统计将被影响的记录数
-            count_sql = f"SELECT COUNT(*) FROM results WHERE {where_sql}"
-            cursor = db.conn.execute(count_sql, params)
-            count = cursor.fetchone()[0]
-            
-            if count == 0:
-                print("没有发现包含错误信息的记录。")
-                return
-            
-            print(f"发现 {count} 条包含错误信息的记录")
-            
-            if not args.force:
-                confirm = input(f"确定要清理这 {count} 条记录吗？(y/N): ")
-                if confirm.lower() != 'y':
-                    print("操作已取消。")
-                    return
-            
-            # 执行清理
-            if clear_recognition:
-                # 同时清除识别内容和评分
-                update_sql = f"UPDATE results SET recognized_text = NULL, score = NULL, grader_comment = NULL WHERE {where_sql}"
-            else:
-                # 只清除评分，保留识别内容
-                update_sql = f"UPDATE results SET score = NULL, grader_comment = NULL WHERE {where_sql}"
-            
-            cursor = db.conn.execute(update_sql, params)
-            affected_count = cursor.rowcount
-            
-            print(f"清理完成！成功清理了 {affected_count} 条包含错误信息的记录。")
-            
+        affected = clear_results_by_question_and_score(exam_id, question_id, score=None, clear_recognition=clear_recognition)
+        print(f"已清理 {affected} 条错误记录。")
     except Exception as e:
-        print(f"清理错误信息记录时出错: {e}")
-        logger.error(f"清理错误信息记录失败: {e}", exc_info=True)
-    finally:
-        if 'db' in locals():
-            db.close()
+        logger.error(f"清理错误记录失败: {e}", exc_info=True)
+        print("错误：清理失败，请查看日志。")
 
 
 def cmd_clear_grading_errors(args):
     """专门清理阅卷失败的错误记录"""
     exam_id = args.exam_id
     question_id = args.question_id
-    
-    print(f"正在为考试 '{exam_id}' 清理阅卷失败的错误记录...")
-    
+    force = args.force
+
+    if not force:
+        print("警告: 此操作将永久删除阅卷失败的记录！")
+        confirm = input("确认继续？(y/N): ")
+        if confirm.lower() != 'y':
+            print("操作已取消。")
+            return
+
+    db = None
     try:
         db = DatabaseManager(DB_PATH)
-        with db.conn:
-            # 构建查询条件
-            where_clauses = ["exam_id = ?"]
-            params = [exam_id]
-            
-            if question_id is not None:
-                where_clauses.append("question_id = ?")
-                params.append(question_id)
-            
-            # 阅卷失败错误关键词
-            grading_error_keywords = [
-                "阅卷失败", "API调用失败", "RequestTimeOut", "Request timed out",
-                "API响应不是有效的JSON格式", "解析错误", "无法解析JSON",
-                "Error code: 400", "Error code: 500", "Error code: 429",
-                "timeout", "timed out", "网络连接", "API密钥", "服务状态"
-            ]
-            
-            error_conditions = []
-            for keyword in grading_error_keywords:
-                error_conditions.append("grader_comment LIKE ?")
-                params.append(f"%{keyword}%")
-            
-            where_clauses.append(f"({' OR '.join(error_conditions)})")
-            where_sql = " AND ".join(where_clauses)
-            
-            # 先统计将被影响的记录数
-            count_sql = f"SELECT COUNT(*) FROM results WHERE {where_sql}"
-            cursor = db.conn.execute(count_sql, params)
-            count = cursor.fetchone()[0]
-            
-            if count == 0:
-                print("没有发现阅卷失败的错误记录。")
-                return
-            
-            print(f"发现 {count} 条阅卷失败的错误记录")
-            
-            if not args.force:
-                confirm = input(f"确定要清理这 {count} 条阅卷失败记录吗？(y/N): ")
-                if confirm.lower() != 'y':
-                    print("操作已取消。")
-                    return
-            
-            # 执行清理 - 只清除评分，保留识别内容
-            update_sql = f"UPDATE results SET score = NULL, grader_comment = NULL WHERE {where_sql}"
-            cursor = db.conn.execute(update_sql, params)
-            affected_count = cursor.rowcount
-            
-            print(f"清理完成！成功清理了 {affected_count} 条阅卷失败的错误记录。")
-            
+        sql = (
+            "DELETE FROM results WHERE exam_id = ? AND question_id = ? AND grader_comment LIKE '%阅卷失败%'"
+        )
+        cursor = db.conn.execute(sql, (exam_id, question_id))
+        db.conn.commit()
+        print(f"已清理 {cursor.rowcount} 条阅卷失败的错误记录。")
     except Exception as e:
-        print(f"清理阅卷失败记录时出错: {e}")
         logger.error(f"清理阅卷失败记录失败: {e}", exc_info=True)
+        print("错误：清理失败，请查看日志。")
+        print("错误：清理失败，请查看日志。")
     finally:
-        if 'db' in locals():
+        if db:
             db.close()
 
 
@@ -488,8 +462,162 @@ def cmd_init_admin(args):
 def cmd_reset_table(args):
     """重置指定表"""
     table_name = args.table_name
+    logger.info(f"正在重置表: {table_name}")
     reset_table(table_name)
-    print(f"表 '{table_name}' 已成功重置。")
+    logger.info(f"表 {table_name} 已重置")
+
+
+def cmd_update_question(args):
+    """更新题目字段"""
+    try:
+        if args.json_file:
+            # 从JSON文件批量更新
+            json_path = Path(args.json_file)
+            if not json_path.exists():
+                logger.error(f"JSON文件不存在: {json_path}")
+                return
+            
+            with open(json_path, 'r', encoding='utf-8') as f:
+                json_data = json.load(f)
+            
+            logger.info(f"从JSON文件更新题目: {json_path}")
+            results = update_questions_from_json(json_data)
+            
+            # 显示更新结果
+            success_count = sum(1 for r in results if r['success'])
+            total_count = len(results)
+            
+            logger.info(f"更新完成: {success_count}/{total_count} 个题目更新成功")
+            
+            for result in results:
+                if result['success']:
+                    logger.info(f"✓ 题目 {result['question_id']} 更新成功，字段: {result['updated_fields']}")
+                else:
+                    error_msg = result.get('error', '未知错误')
+                    logger.error(f"✗ 题目 {result['question_id']} 更新失败: {error_msg}")
+        
+        else:
+            # 从命令行参数更新单个题目
+            exam_id = args.exam_id
+            question_id = args.question_id
+            
+            # 构建要更新的字段字典
+            fields = {}
+            if args.content is not None:
+                fields['content'] = args.content
+            if args.standard_answer is not None:
+                fields['standard_answer'] = args.standard_answer
+            if args.score is not None:
+                fields['score'] = args.score
+            if args.question_type is not None:
+                fields['question_type'] = args.question_type
+            if args.num_blanks is not None:
+                fields['num_blanks'] = args.num_blanks
+            if args.explanation is not None:
+                fields['explanation'] = args.explanation
+            if args.crop_coordinates is not None:
+                # 解析JSON格式的crop_coordinates
+                try:
+                    fields['crop_coordinates'] = json.loads(args.crop_coordinates)
+                except json.JSONDecodeError:
+                    logger.error("crop_coordinates必须是有效的JSON格式")
+                    return
+            
+            if not fields and not getattr(args, 'from_json', None):
+                logger.error("没有提供要更新的字段")
+                return
+            
+            logger.info(f"更新题目: exam_id={exam_id}, question_id={question_id}, fields={list(fields.keys())}")
+            
+            # 检查是否提供了from_json参数
+            json_file_path = getattr(args, 'from_json', None)
+            json_fields = getattr(args, 'json_fields', None)
+            
+            # 如果指定了json_fields，将其转换为列表
+            if json_fields:
+                json_fields = [field.strip() for field in json_fields.split(',')]
+            
+            success = update_question_fields(exam_id, question_id, fields, json_file_path, json_fields)
+            
+            if success:
+                logger.info("题目更新成功")
+            else:
+                logger.error("题目更新失败")
+    
+    except Exception as e:
+        logger.error(f"更新题目时发生错误: {e}")
+
+
+def cmd_short_comments(args):
+    """统计并保存 results 表中 grader_comment 字符数小于5 的 student_id，题号限定 16/17/18"""
+    exam_id = args.exam_id
+    output_file = Path(args.output) if getattr(args, 'output', None) else Path.cwd() / f"short_comments_{exam_id}.txt"
+
+    qids = [16, 17, 18]
+    db = None
+    try:
+        db = DatabaseManager(DB_PATH)
+        sql = """
+        SELECT question_id, student_id
+        FROM results
+        WHERE exam_id = ?
+          AND question_id IN (16,17,18)
+          AND LENGTH(TRIM(COALESCE(grader_comment, ''))) < 5
+        ORDER BY question_id, student_id
+        """
+        rows = db.conn.execute(sql, (exam_id,)).fetchall()
+        qid_to_ids = {qid: [] for qid in qids}
+        for qid, student_id in rows:
+            qid_to_ids[qid].append(student_id)
+        # 去重并排序
+        for q in qids:
+            ids = sorted(set(qid_to_ids.get(q, [])))
+            qid_to_ids[q] = ids
+
+        # 写入文件
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+        with output_file.open('w', encoding='utf-8') as f:
+            for q in qids:
+                f.write(f"{q}-student_id:\n")
+                if qid_to_ids[q]:
+                    f.write(",".join(map(str, qid_to_ids[q])) + "\n")
+                else:
+                    f.write("\n")
+        print(f"已保存统计结果到文件: {output_file}")
+        for q in qids:
+            print(f"题号 {q}: {len(qid_to_ids[q])} 个学生")
+    except Exception as e:
+        print(f"统计短评学生ID失败: {e}")
+        logger.error(f"统计短评学生ID失败: {e}", exc_info=True)
+    finally:
+        if db:
+            db.close()
+
+
+def cmd_export_scores(args):
+    """导出指定考试的主观题成绩到 CSV"""
+    exam_id = args.exam_id
+    output = Path(args.output) if getattr(args, 'output', None) else Path.cwd() / f"scores_{exam_id}.csv"
+    try:
+        stats = export_exam_scores_to_csv(exam_id, str(output))
+        print(f"导出完成: {output}")
+        print(f"行数: {stats.get('exported', 0)}，缺失分数行: {stats.get('missing_score_rows', 0)}")
+    except Exception as e:
+        print(f"导出失败: {e}")
+        logger.error(f"导出考试 {exam_id} 主观题成绩失败: {e}", exc_info=True)
+
+
+def cmd_export_diff(args):
+    """导出 manual_students 与 students 的总分分差到 TXT"""
+    exam_id = args.exam_id
+    output = Path(args.output) if getattr(args, 'output', None) else Path.cwd() / f"score_diff_{exam_id}.txt"
+    try:
+        stats = export_total_score_diff_to_txt(exam_id, str(output))
+        print(f"导出完成: {output}")
+        print(f"行数: {stats.get('exported', 0)}，缺人工总分: {stats.get('missing_manual', 0)}")
+    except Exception as e:
+        print(f"导出失败: {e}")
+        logger.error(f"导出考试 {exam_id} 分差失败: {e}", exc_info=True)
 
 
 def main():
@@ -540,6 +668,11 @@ def main():
     update_scores_parser = subparsers.add_parser("update-scores", help="批量更新考生总分")
     update_scores_parser.add_argument("exam_id", help="考试 ID")
     
+    # set-img-root 命令
+    set_img_root_parser = subparsers.add_parser("set-img-root", help="更新指定考试的图片根目录(img_root_path)")
+    set_img_root_parser.add_argument("exam_id", help="考试 ID")
+    set_img_root_parser.add_argument("img_root", help="图片根目录的绝对路径")
+    
     # clear 命令
     clear_parser = subparsers.add_parser("clear", help="清除考试数据")
     clear_parser.add_argument("exam_id", help="考试 ID")
@@ -581,6 +714,47 @@ def main():
     reset_table_parser = subparsers.add_parser("reset-table", help="重置指定表")
     reset_table_parser.add_argument("table_name", help="需要重置的表名")
     
+    # update-question 命令
+    update_question_parser = subparsers.add_parser("update-question", help="更新题目字段")
+    
+    # 创建互斥组：要么使用JSON文件，要么使用命令行参数
+    update_group = update_question_parser.add_mutually_exclusive_group(required=True)
+    update_group.add_argument("--json-file", help="从JSON文件批量更新题目")
+    
+    # 命令行参数更新（需要exam_id和question_id）
+    update_group.add_argument("--exam-id", help="试卷ID（用于单个题目更新）")
+    
+    # 当使用--exam-id时，question_id是必需的
+    update_question_parser.add_argument("--question-id", type=int, help="题目ID（用于单个题目更新）")
+    
+    # 从JSON文件匹配内容的选项
+    update_question_parser.add_argument("--from-json", help="从指定JSON文件匹配题目内容（与--exam-id配合使用）")
+    update_question_parser.add_argument("--json-fields", help="指定从JSON中提取的字段列表，用逗号分隔（如：content,score）。如果不指定，则提取所有可用字段")
+    
+    # 可更新的字段
+    update_question_parser.add_argument("--content", help="题目内容")
+    update_question_parser.add_argument("--standard-answer", help="标准答案")
+    update_question_parser.add_argument("--score", type=float, help="题目分数")
+    update_question_parser.add_argument("--question-type", help="题目类型")
+    update_question_parser.add_argument("--num-blanks", type=int, help="空格数量")
+    update_question_parser.add_argument("--explanation", help="题目解释")
+    update_question_parser.add_argument("--crop-coordinates", help="裁剪坐标（JSON格式）")
+
+    # 注册 short-comments 子命令
+    short_comments_parser = subparsers.add_parser("short-comments", help="统计题号16/17/18中grader_comment<5的学生ID并保存")
+    short_comments_parser.add_argument("exam_id", help="考试 ID")
+    short_comments_parser.add_argument("--output", help="输出txt文件路径（默认: 当前目录 short_comments_<exam_id>.txt）")
+
+    # 注册 export 子命令
+    export_parser = subparsers.add_parser("export", help="导出指定考试的主观题成绩到 CSV")
+    export_parser.add_argument("exam_id", help="考试 ID")
+    export_parser.add_argument("--output", help="输出CSV文件路径（默认: 当前目录 scores_<exam_id>.csv）")
+
+    # 注册 export-diff 子命令
+    export_diff_parser = subparsers.add_parser("export-diff", help="导出 manual_students 与 students 的总分分差到 TXT")
+    export_diff_parser.add_argument("exam_id", help="考试 ID")
+    export_diff_parser.add_argument("--output", help="输出TXT文件路径（默认: 当前目录 score_diff_<exam_id>.txt）")
+
     args = parser.parse_args()
     
     if not args.command:
@@ -595,6 +769,7 @@ def main():
         "list": cmd_list_papers,
         "show": cmd_show_exam,
         "update-scores": cmd_update_scores,
+        "set-img-root": cmd_set_img_root,
         "clear": cmd_clear_exam,
         "deduplicate-images": cmd_deduplicate_images,
         "clear-mismatched-results": cmd_clear_mismatched_results,
@@ -603,6 +778,10 @@ def main():
         "clear-grading-errors": cmd_clear_grading_errors,
         "init-admin": cmd_init_admin,
         "reset-table": cmd_reset_table,
+        "update-question": cmd_update_question,
+        "short-comments": cmd_short_comments,
+        "export": cmd_export_scores,
+        "export-diff": cmd_export_diff,
     }
     
     cmd_func = cmd_map.get(args.command)
@@ -613,4 +792,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main() 
+    main()
