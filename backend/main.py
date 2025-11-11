@@ -8,6 +8,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend import routers
 from db import cleanup_expired_sessions
 import pathlib
+from dotenv import load_dotenv
+
+load_dotenv()
+LOCAL_IMAGE_ROOT = os.getenv("LOCAL_IMAGE_ROOT", "/data/lzx/images").rstrip("/")
 
 
 # --- 生命周期事件 ---
@@ -23,13 +27,11 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"启动时清理过期会话失败: {e}")
 
-    # 预加载本地OCR模型（与Grader类似，支持启动时预加载控制）
+    # 预加载本地OCR模型（强制本地，无微服务模式）
     try:
         enable_local_ocr = os.getenv("ENABLE_LOCAL_GPU", "true").lower() == "true"
-        ocr_microservice_disabled = os.getenv("OCR_MICROSERVICE_ENABLED", "true").lower() != "true"
         preload_ocr_on_start = os.getenv("OCR_PRELOAD_ON_START", "true").lower() == "true"
-        
-        if ocr_microservice_disabled and enable_local_ocr and preload_ocr_on_start:
+        if enable_local_ocr and preload_ocr_on_start:
             from core.ocr.providers.local_service.service import get_ocr_service
             get_ocr_service()
             app.state.local_ocr_service_failed = False
@@ -38,8 +40,6 @@ async def lifespan(app: FastAPI):
             app.state.local_ocr_service_failed = True
             if not enable_local_ocr:
                 logger.info("已禁用本地GPU (ENABLE_LOCAL_GPU=false)")
-            elif not ocr_microservice_disabled:
-                logger.info("已启用OCR微服务模式 (OCR_MICROSERVICE_ENABLED=true)")
             elif not preload_ocr_on_start:
                 logger.info("已关闭启动时预加载OCR模型 (OCR_PRELOAD_ON_START=false)")
     except Exception as e:
@@ -68,15 +68,14 @@ async def lifespan(app: FastAPI):
     
     yield
     
-    # 关闭时 - 清理OCR服务资源
+    # 关闭时 - 清理OCR服务资源（仅本地模式）
     try:
-        if os.getenv("OCR_MICROSERVICE_ENABLED", "true").lower() != "true":
-            if os.getenv("ENABLE_LOCAL_GPU", "true").lower() == "true":
-                if not getattr(app.state, 'local_ocr_service_failed', False):
-                    from core.ocr.providers.local_service.service import get_ocr_service
-                    service = get_ocr_service()
-                    service.stop_service()
-                    logger.info("OCR 服务已停止")
+        if os.getenv("ENABLE_LOCAL_GPU", "true").lower() == "true":
+            if not getattr(app.state, 'local_ocr_service_failed', False):
+                from core.ocr.providers.local_service.service import get_ocr_service
+                service = get_ocr_service()
+                service.stop_service()
+                logger.info("OCR 服务已停止")
                 
     except Exception as e:
         logger.error(f"应用关闭时清理资源失败: {e}", exc_info=True)
@@ -99,8 +98,8 @@ app.add_middleware(
 
 # --- 静态文件服务 ---
 # 挂载图片目录，允许前端通过URL访问图片
-# 例如, /data/lzx/db/exam_1/abc.jpg -> http://<host>/static/exam_1/abc.jpg
-app.mount("/static", StaticFiles(directory="/data/lzx/public_images", follow_symlink=True), name="static")
+# 例如, {LOCAL_IMAGE_ROOT}/exam_1/abc.jpg -> http://<host>/static/exam_1/abc.jpg
+app.mount("/static", StaticFiles(directory=LOCAL_IMAGE_ROOT, follow_symlink=True), name="static")
 
 
 # --- 路由 ---

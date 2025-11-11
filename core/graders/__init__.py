@@ -5,20 +5,14 @@
 import logging
 from typing import Dict, List, Tuple, NamedTuple
 from .base import BaseGrader
-from .api_grader import APIGrader
 from .local_grader import LocalGrader
-from .curl_grader import CurlGrader
-from .fastapi_remote import FastAPIRemoteGrader
 from schemas import Question, GradeScore
 
 logger = logging.getLogger(__name__)
 
 # 在这里可以添加更多阅卷器
 GRADER_MAP = {
-    "api": APIGrader,
     "local": LocalGrader,
-    "curl": CurlGrader,
-    "remote": FastAPIRemoteGrader,
 }
 
 __all__ = ["GRADER_MAP", "perform_grade"]
@@ -26,7 +20,7 @@ __all__ = ["GRADER_MAP", "perform_grade"]
 # 全局阅卷器缓存，避免重复创建实例
 _grader_cache: Dict[str, BaseGrader] = {}
 
-def _get_grader(mode: str = "api", **kwargs) -> BaseGrader:
+def _get_grader(mode: str = "local", **kwargs) -> BaseGrader:
     """
     获取一个阅卷器的实例（带缓存机制）。
 

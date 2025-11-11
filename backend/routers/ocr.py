@@ -12,7 +12,7 @@ from PIL import Image
 
 logger = logging.getLogger(__name__)  # 添加logger
 
-from core.ocr import perform_ocr, perform_ocr_batch, perform_ocr_by_ids, perform_ocr_batch_by_exam
+from core.ocr import perform_ocr, perform_ocr_batch, perform_ocr_by_ids
 from core.task_manager import task_manager
 from utils.image_utils import base64_to_bytes
 from schemas import OcrResult
@@ -31,6 +31,11 @@ router = APIRouter(
     prefix="/ocr",
     tags=["OCR识别"],
 )
+
+# 加载环境变量并规范化本地图片根路径
+from dotenv import load_dotenv
+load_dotenv()
+LOCAL_IMAGE_ROOT = os.getenv("LOCAL_IMAGE_ROOT", "/data/lzx/images").rstrip("/")
 
 @router.post("/", response_model=BaseResponse, summary="单张图片 OCR 识别")
 async def ocr_recognize(req: OCRRequest):
@@ -51,8 +56,8 @@ async def ocr_recognize(req: OCRRequest):
             f"无法解析图片: {exc}"
         )
 
-    mode = os.getenv("OCR_MICROSERVICE_ENABLED", "true").lower() == "true" and "remote" or (req.mode or "local")
-    text = perform_ocr(image, mode, question_type=req.question_type)
+    # 强制本地模式
+    text = perform_ocr(image, "local", question_type=req.question_type)
     
     elapsed_time = time.time() - start_time
     logger.info(f"单次OCR识别完成，耗时: {elapsed_time:.2f}秒")
@@ -86,12 +91,8 @@ async def ocr_recognize_by_ids(exam_id: str, student_id: int, question_id: int):
         
     # 2. 读取图片并进行OCR
     try:
-        # 微服务开启则走 remote by_ids，否则本地读取
-        if os.getenv("OCR_MICROSERVICE_ENABLED", "true").lower() == "true":
-            text = perform_ocr_by_ids(exam_id, student_id, question_id, mode="remote")
-        else:
-            image = Image.open(image_path)
-            text = perform_ocr(image, "local")
+        # 强制使用本地识别流程
+        text = perform_ocr_by_ids(exam_id, student_id, question_id, mode="local")
     except Exception as exc:
         logger.error(f"OCR识别过程中发生错误: {exc}", exc_info=True)
         return create_error_response_pydantic(
@@ -108,7 +109,7 @@ async def ocr_recognize_by_ids(exam_id: str, student_id: int, question_id: int):
         
     # 构建图片URL
     # 将物理路径替换为URL挂载路径
-    image_url = str(image_path).replace("/data/lzx", "/static", 1)
+    image_url = str(image_path).replace(LOCAL_IMAGE_ROOT, "/static", 1)
     # 补全主机前缀，确保前端以完整URL加载图片
     img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
     if image_url and image_url.startswith("/static"):
@@ -149,27 +150,41 @@ async def batch_ocr_recognition(
             "message": "没有找到未识别的图片"
         })
     
-    # 2. 创建任务 - 立即创建，不等待数据计算
+    # 2. 创建任务 - 立即创建，不等待数据计算（含优先级与回调）
     task_id = task_manager.create_task(
         task_type="ocr_batch",
-        total_items=len(unrecognized_images),  # 直接设置正确的总数
+        total_items=len(unrecognized_images),
         user_id=req.user_id,
         exam_id=req.exam_id,
         parameters={
             "mode": req.mode,
             "batch_size": int(os.getenv("OCR_BATCH_SIZE", "8"))
-        }
+        },
+        priority=getattr(req, "priority", 2),
+        callback_url=getattr(req, "callback_url", None)
     )
-    
-    # 3. 启动后台任务
-    background_tasks.add_task(
-        _process_ocr_batch_async,
-        task_id=task_id,
-        unrecognized_images=unrecognized_images,
-        exam_id=req.exam_id,
-        mode=req.mode,
-        user_id=req.user_id
-    )
+
+    # 3. 启动后台任务（优先使用队列，队列不可用则回退为后台任务）
+    try:
+        from core.task_queue import enqueue_task
+        enqueue_task("ocr_batch", {
+            "task_id": task_id,
+            "exam_id": req.exam_id,
+            "mode": req.mode,
+            "user_id": req.user_id,
+            "unrecognized_images": unrecognized_images,
+            "batch_size": int(os.getenv("OCR_BATCH_SIZE", "8"))
+        }, priority=getattr(req, "priority", 2))
+    except Exception:
+        # 队列不可用则使用FastAPI后台任务
+        background_tasks.add_task(
+            _process_ocr_batch_async,
+            task_id=task_id,
+            unrecognized_images=unrecognized_images,
+            exam_id=req.exam_id,
+            mode=req.mode,
+            user_id=req.user_id
+        )
     
     # 4. 立即返回，不等待后台任务启动
     logger.info(f"异步批量OCR任务已启动: task_id={task_id}")
@@ -380,11 +395,8 @@ def _process_ocr_batch_optimized(
         from concurrent.futures import ThreadPoolExecutor
         
         def execute_batch_ocr_task():
-            if os.getenv("OCR_MICROSERVICE_ENABLED", "true").lower() == "true":
-                return [r.get("recognized_text", "") for r in perform_ocr_batch_by_exam(exam_id, mode="remote")]
-            else:
-                internal_mode = "local" if mode == "remote" else mode
-                return perform_ocr_batch(images, internal_mode, question_types=question_types, task_id=task_id)
+            # 强制使用本地批量识别
+            return perform_ocr_batch(images, "local", question_types=question_types, task_id=task_id)
         
         with ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(execute_batch_ocr_task)

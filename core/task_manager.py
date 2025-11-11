@@ -49,6 +49,8 @@ class TaskProgress:
     user_id: Optional[int] = None
     exam_id: Optional[str] = None
     parameters: Optional[Dict[str, Any]] = None
+    priority: Optional[int] = None
+    callback_url: Optional[str] = None
     
     @property
     def percentage(self) -> float:
@@ -91,7 +93,9 @@ class TaskManager:
         total_items: int = 0,
         user_id: Optional[int] = None,
         exam_id: Optional[str] = None,
-        parameters: Optional[Dict[str, Any]] = None
+        parameters: Optional[Dict[str, Any]] = None,
+        priority: int = 2,
+        callback_url: Optional[str] = None
     ) -> str:
         """
         创建新任务
@@ -128,7 +132,9 @@ class TaskManager:
                 start_time=time.time(),
                 user_id=user_id,
                 exam_id=exam_id,
-                parameters=parameters
+                parameters=parameters,
+                priority=priority,
+                callback_url=callback_url
             )
         
         logger.info(f"创建任务: {task_id}, 类型: {task_type}, 总项目: {total_items}")
@@ -416,4 +422,4 @@ class TaskManager:
                 return False
 
 # 全局任务管理器实例
-task_manager = TaskManager() 
+task_manager = TaskManager()

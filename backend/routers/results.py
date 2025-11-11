@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from fastapi import APIRouter, HTTPException, Depends, Body
 from typing import Optional
 
@@ -33,6 +34,15 @@ from backend.error_codes import ErrorCodes, ErrorMessages
 from schemas import User, OcrResult
 from core.image_manager import ImageManager
 logger = logging.getLogger(__name__)
+
+# 加载环境变量并规范化本地图片根路径
+from dotenv import load_dotenv
+load_dotenv()
+LOCAL_IMAGE_ROOT = os.getenv("LOCAL_IMAGE_ROOT")
+if not LOCAL_IMAGE_ROOT:
+    logger.warning("环境变量 LOCAL_IMAGE_ROOT 未设置，使用默认值 '/data/lzx/images'")
+    LOCAL_IMAGE_ROOT = "/data/lzx/images"
+LOCAL_IMAGE_ROOT = LOCAL_IMAGE_ROOT.rstrip("/")
 
 router = APIRouter(
     prefix="/results",
@@ -102,7 +112,7 @@ async def get_results_by_question_endpoint(
 
         image_url = None
         if image_path and image_path.exists():
-            relative_path = str(image_path).replace("/data/lzx", "/static", 1)
+            relative_path = str(image_path).replace(LOCAL_IMAGE_ROOT, "/static", 1)
             image_url = f"{img_base}{relative_path}"
 
         answer_results.append(
@@ -154,7 +164,7 @@ async def get_results_by_student_endpoint(exam_id: str, student_id: int):
         if question_id:
             image_path = ImageManager.assign_image_to_question(exam_id, student_id, question_id)
             if image_path and image_path.exists():
-                item["image_url"] = str(image_path).replace("/data/lzx", "/static", 1)
+                item["image_url"] = str(image_path).replace(LOCAL_IMAGE_ROOT, "/static", 1)
             else:
                 item["image_url"] = None
             # 为图片URL添加基础URL
@@ -194,7 +204,7 @@ async def get_single_result_by_ids(exam_id: str, student_id: int, question_id: i
         grader_comment=result.get("grader_comment"),
         created_at=result.get("created_at"),
         updated_at=result.get("updated_at"),
-        image_url=str(image_path).replace("/data/lzx", "/static", 1) if image_path and image_path.exists() else None
+        image_url=str(image_path).replace(LOCAL_IMAGE_ROOT, "/static", 1) if image_path and image_path.exists() else None
     )
     img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
     if single_result.image_url:
@@ -410,10 +420,10 @@ async def get_results_by_comparison(
     logger.info(f"用户 {current_user.username} 请求试卷 {exam_id} 的质检对比学生信息")
     
     try:
-        from db import get_quality_comparison_data_fast
-        
-        # 根据质检对比条件获取学生基本信息
-        comparison_data = get_quality_comparison_data_fast(
+        from db import get_results_by_compatison
+
+        # 使用精简仓库函数，直接得到包含 student_id 的数据
+        comparison_data = get_results_by_compatison(
             exam_id=exam_id,
             comparison_type=filters.comparison_type,
             compare_flags=filters.compare_flags,
@@ -422,19 +432,21 @@ async def get_results_by_comparison(
             page=page,
             page_size=page_size,
             order_by="secret_code",
-            order_desc=False
+            order_desc=False,
         )
-        
-        # 构建响应数据 - 只返回学生基本信息和分页信息
+
+        # 响应结构保持一致，students 内的项仅包含必要字段
         response_data = {
-            "students": comparison_data["items"],  # 直接返回质检对比的基本信息
-            "pagination": comparison_data["pagination"],
-            "comparison_filters": filters.dict() if filters else None
+            "students": comparison_data.get("items", []),
+            "pagination": comparison_data.get("pagination", {}),
+            "comparison_filters": filters.dict() if filters else None,
         }
-        
-        logger.info(f"成功获取试卷 {exam_id} 质检对比学生信息，页码={page}, 学生数={len(comparison_data['items'])}")
+
+        logger.info(
+            f"成功获取试卷 {exam_id} 质检对比学生信息（精简版），页码={page}, 学生数={len(response_data['students'])}"
+        )
         return create_data_response(response_data)
-        
+
     except Exception as e:
         logger.error(f"获取质检对比学生信息失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取质检对比学生信息失败: {str(e)}")

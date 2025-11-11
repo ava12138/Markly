@@ -55,7 +55,9 @@ async def create_task(req: TaskStartRequest) -> BaseResponse:
             total_items=0,  # 初始为0，后续更新
             user_id=req.user_id,
             exam_id=req.exam_id,
-            parameters=req.parameters
+            parameters=req.parameters,
+            priority=req.priority,
+            callback_url=req.callback_url
         )
         
         # 获取任务状态
@@ -444,4 +446,4 @@ async def get_task_stats() -> BaseResponse:
         
     except Exception as e:
         logger.error(f"获取任务统计失败: {e}")
-        raise HTTPException(status_code=500, detail=f"获取任务统计失败: {str(e)}") 
+        raise HTTPException(status_code=500, detail=f"获取任务统计失败: {str(e)}")

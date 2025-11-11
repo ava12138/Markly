@@ -74,6 +74,8 @@ class BatchGradeUngradedRequest(BaseModel):
     mode: str = "api"
     user_id: Optional[int] = None  # 操作用户ID，用于记录历史
     question_id: Optional[int] = None  # 可选的题目ID筛选参数
+    priority: int = Field(2, ge=1, le=3, description="任务优先级：1高 2中 3低")
+    callback_url: Optional[str] = Field(None, description="任务完成回调URL")
 
 
 class BatchGradeUngradedResponse(BaseModel):
@@ -100,6 +102,8 @@ class BatchRecognitionRequest(BaseModel):
     mode: str = "local"
     question_id: Optional[int] = None  # 可选的题目ID筛选参数
     user_id: Optional[int] = None  # 操作用户ID，用于记录历史
+    priority: int = Field(2, ge=1, le=3, description="任务优先级：1高 2中 3低")
+    callback_url: Optional[str] = Field(None, description="任务完成回调URL")
 
 class UpdateQuestionAnswerRequest(BaseModel):
     """更新单个题目标准答案的请求模型"""
@@ -465,6 +469,14 @@ class TaskStartRequest(BaseModel):
     task_type: str = Field(..., description="任务类型")
     exam_id: str = Field(..., description="考试ID")
     mode: str = Field(..., description="任务模式")
+    user_id: Optional[int] = Field(None, description="发起任务的用户ID")
+    parameters: Optional[Dict[str, Any]] = Field(None, description="任务参数")
+    priority: int = Field(2, ge=1, le=3, description="优先级：1高 2中 3低")
+    callback_url: Optional[str] = Field(None, description="任务完成后的回调URL")
+    user_id: Optional[int] = Field(None, description="发起任务的用户ID")
+    parameters: Optional[Dict[str, Any]] = Field(None, description="任务参数")
+    priority: int = Field(2, ge=1, le=3, description="优先级：1高 2中 3低")
+    callback_url: Optional[str] = Field(None, description="任务完成后的回调URL")
 
 
 class TaskStartResponse(BaseModel):
@@ -491,6 +503,10 @@ class TaskResponse(BaseModel):
     percentage: float = Field(..., description="完成百分比")
     elapsed_time: float = Field(..., description="已用时间(秒)")
     estimated_remaining_time: float = Field(..., description="估计剩余时间(秒)")
+    priority: Optional[int] = Field(None, description="优先级")
+    callback_url: Optional[str] = Field(None, description="回调URL")
+    priority: Optional[int] = Field(None, description="优先级")
+    callback_url: Optional[str] = Field(None, description="回调URL")
 
 class TaskListResponse(BaseModel):
     """任务列表响应模型"""

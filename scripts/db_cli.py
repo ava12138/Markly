@@ -254,7 +254,7 @@ def cmd_set_img_root(args):
     db = None
     try:
         db = DatabaseManager(DB_PATH)
-        sql = "UPDATE exams SET img_root_path = ? WHERE id = ?"
+        sql = "UPDATE exams SET img_root_path = ? WHERE exam_id = ?"
         db.conn.execute(sql, (img_root, exam_id))
         db.conn.commit()
         print(f"已更新考试 {exam_id} 的图片根目录为: {img_root}")
@@ -671,6 +671,9 @@ def main():
     # set-img-root 命令
     set_img_root_parser = subparsers.add_parser("set-img-root", help="更新指定考试的图片根目录(img_root_path)")
     set_img_root_parser.add_argument("exam_id", help="考试 ID")
+    set_img_root_parser.add_argument("img_root", help="图片根目录绝对路径（例如：/data/lzx/images/Z13GS2）")
+    set_img_root_parser = subparsers.add_parser("set-img-root", help="更新指定考试的图片根目录(img_root_path)")
+    set_img_root_parser.add_argument("exam_id", help="考试 ID")
     set_img_root_parser.add_argument("img_root", help="图片根目录的绝对路径")
     
     # clear 命令
@@ -782,6 +785,7 @@ def main():
         "short-comments": cmd_short_comments,
         "export": cmd_export_scores,
         "export-diff": cmd_export_diff,
+        "set-img-root": cmd_set_img_root,
     }
     
     cmd_func = cmd_map.get(args.command)

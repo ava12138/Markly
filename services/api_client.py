@@ -202,7 +202,7 @@ class APIClient:
         *,
         exam_id: str,
         answers: List[Dict[str, Any]],
-        mode: str = "api",
+        mode: str = "local",
     ) -> List[Dict[str, Any]]:
         """智能评分"""
         payload = {
@@ -459,7 +459,7 @@ class APIClient:
         self,
         *,
         exam_id: str,
-        mode: str = "api",
+        mode: str = "local",
         user_id: int = None,
         question_id: int = None,
         timeout: int = None,
@@ -471,7 +471,7 @@ class APIClient:
 
         Args:
             exam_id (str): 考试ID
-            mode (str): 评分模式，默认"api"
+            mode (str): 评分模式，默认"local"
             user_id (int, 可选): 操作用户ID，用于记录历史
             question_id (int, 可选): 题目ID筛选参数，如果提供则只处理该题目的未评分数据
         Returns:

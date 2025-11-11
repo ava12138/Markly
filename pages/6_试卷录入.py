@@ -44,15 +44,11 @@ BaseUIComponents.display_env_config_warning(missing_vars)
 
 # -------- 可用模式（通过API获取并缓存） --------
 available_modes = SessionManager.get_available_modes()
-ocr_modes = available_modes.get("ocr_modes", [])
+ocr_modes = ["local"]
 
-# 默认 OCR 模式 remote 优先
+# 默认 OCR 模式固定为 local
 if st.session_state.current_ocr_mode is None:
-    preferred = ['remote', 'api', 'local']
-    st.session_state.current_ocr_mode = next(
-        (m for m in preferred if m in ocr_modes),
-        ocr_modes[0] if ocr_modes else 'remote'
-    )
+    st.session_state.current_ocr_mode = 'local'
 
 def handle_save(form_data: dict):
     """根据表单数据执行保存逻辑：后端API + 本地JSON备份。"""

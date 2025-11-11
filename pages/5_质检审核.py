@@ -506,19 +506,16 @@ def display_quality_inspection_content(exam_paper, student, selected_question, u
     # 设置必要的会话状态
     st.session_state.selected_exam_id = exam_paper.id
     
-    # 通过secret_code获取student_id（质检对比数据只返回secret_code）
-    from db.student_repo import get_student_by_secret_code
-    student_info = get_student_by_secret_code(exam_paper.id, student["secret_code"])
-    if not student_info:
-        st.error(f"未找到密号为 {student['secret_code']} 的学生")
+    # 直接使用后端返回的 student_id（避免二次查询）
+    student_id = student.get("student_id")
+    if not student_id:
+        st.error("未获取到学生ID，请检查后端响应数据或筛选条件。")
         return
-    
-    student_id = student_info["id"]
     
     # 构造临时学生对象（符合GradingUI的期望格式）
     temp_student_obj = {
         "id": student_id,
-        "secret_code": student["secret_code"]
+        "secret_code": student.get("secret_code")
     }
     
     # 使用标准的阅卷UI组件
@@ -544,15 +541,16 @@ def display_quality_inspection_content(exam_paper, student, selected_question, u
     with st.container(border=True):
         st.markdown(selected_question.content)
     
-    # 显示当前学生信息和质检状态
-    flags_str = ", ".join([
-        {0: "不一致", 1: "一致", 2: "阈值内", 3: "异常", 4: "高质量", 5: "奖励分"}.get(flag, str(flag))
-        for flag in student.get("flags", [])
-    ])
-    if flags_str:
-        st.info(f"当前正在质检学生: **{student['secret_code']}** - 筛选标志: {flags_str}")
+    # 显示当前学生信息（保留密号显示；标志字段如有则显示）
+    flags = student.get("flags")
+    if isinstance(flags, list) and flags:
+        flags_str = ", ".join([
+            {0: "不一致", 1: "一致", 2: "阈值内", 3: "异常", 4: "高质量", 5: "奖励分"}.get(flag, str(flag))
+            for flag in flags
+        ])
+        st.info(f"当前正在质检学生: **{student.get('secret_code')}** - 筛选标志: {flags_str}")
     else:
-        st.info(f"当前正在质检学生: **{student['secret_code']}**")
+        st.info(f"当前正在质检学生: **{student.get('secret_code')}**")
     
     # 使用标准的按题目阅卷UI组件
     GradingUI.display_grading_area_for_question_mode(

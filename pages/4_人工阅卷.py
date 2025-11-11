@@ -64,16 +64,12 @@ BaseUIComponents.display_env_config_warning(missing_vars)
 
 # -------- 可用模式 --------
 available_modes = SessionManager.get_available_modes()
-ocr_modes = available_modes.get("ocr_modes", [])
-grader_modes = available_modes.get("grader_modes", [])
+ocr_modes = ["local"]
+grader_modes = ["local"]
 
 # -------- 默认 OCR / Grader 模式 --------
 if st.session_state.current_ocr_mode is None:
-    preferred = ['remote', 'api', 'local']
-    st.session_state.current_ocr_mode = next(
-        (m for m in preferred if m in ocr_modes),
-        ocr_modes[0] if ocr_modes else 'remote'
-    )
+    st.session_state.current_ocr_mode = 'local'
 
 if st.session_state.current_grader_mode is None:
     st.session_state.current_grader_mode = (

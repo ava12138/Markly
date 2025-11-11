@@ -1,19 +1,13 @@
 """
-OCR提供商模块
+OCR提供商模块（仅保留本地识别器）
 
 按照提供商类型组织的OCR识别器实现：
-- cloud_api: 云端API提供商（阿里云、Azure等）
-- vllm_api: vLLM服务提供商
 - local_service: 本地服务提供商（进程隔离）
 """
 
-# 导入所有提供商的识别器
-from .cloud_api import CloudAPIRecognizer
+# 仅导出本地识别器
 from .local_service.recognizer import LocalRecognizer
-from .fastapi_remote import FastAPIRemoteRecognizer
 
 __all__ = [
-    'CloudAPIRecognizer',
-    'FastAPIRemoteRecognizer',
     'LocalRecognizer'
-] 
+]

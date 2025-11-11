@@ -41,7 +41,8 @@ async def grade_questions(req: GradeRequest):
         answers.append(item.answer_text)
 
     try:
-        grade_results = perform_grade(questions, answers, req.mode)
+        # 强制本地评分模式
+        grade_results = perform_grade(questions, answers, "local")
     except Exception as exc:
         logger.error(f"评分失败: {exc}")
         return create_error_response_pydantic(
@@ -69,7 +70,7 @@ async def batch_grade_ungraded(
     Returns:
         立即返回任务ID，实际处理在后台进行
     """
-    logger.info(f"开始异步批量评分任务: 考试ID={req.exam_id}, 模式={req.mode}")
+    logger.info(f"开始异步批量评分任务: 考试ID={req.exam_id}, 模式=local")
     
     # 1. 获取试卷信息
     paper = get_exam_paper(req.exam_id)
@@ -94,7 +95,7 @@ async def batch_grade_ungraded(
         user_id=req.user_id,
         exam_id=req.exam_id,
         parameters={
-            "mode": req.mode,
+            "mode": "local",
             "batch_size": int(os.getenv("GRADE_BATCH_SIZE", "20"))
         }
     )
@@ -106,7 +107,7 @@ async def batch_grade_ungraded(
         ungraded_data=ungraded_data,
         paper=paper,
         exam_id=req.exam_id,
-        mode=req.mode,
+        mode="local",
         user_id=req.user_id
     )
     

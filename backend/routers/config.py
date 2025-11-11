@@ -16,7 +16,8 @@ async def get_available_modes():
     """
     返回系统中注册的所有可用的OCR识别器和评分器模式。
     """
+    # 强制仅返回本地模式，以指导前端 UI
     return create_data_response({
-        "ocr_modes": list(RECOGNIZER_MAP.keys()),
-        "grader_modes": list(GRADER_MAP.keys()),
-    }) 
+        "ocr_modes": ["local"],
+        "grader_modes": ["local"],
+    })

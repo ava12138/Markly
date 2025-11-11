@@ -7,6 +7,10 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from backend import routers
 import pathlib
+from dotenv import load_dotenv
+
+load_dotenv()
+LOCAL_IMAGE_ROOT = os.getenv("LOCAL_IMAGE_ROOT", "/data/lzx/public_images").rstrip("/")
 
 
 # --- 应用初始化 ---
@@ -26,8 +30,8 @@ app.add_middleware(
 
 # --- 静态文件服务 ---
 # 挂载图片目录，允许前端通过URL访问图片
-# 例如, /data/lzx/db/exam_1/abc.jpg -> http://<host>/static/exam_1/abc.jpg
-app.mount("/static", StaticFiles(directory="/data/lzx/public_images", follow_symlink=True), name="static")
+# 将本地图片根目录 LOCAL_IMAGE_ROOT 映射到 /static
+app.mount("/static", StaticFiles(directory=LOCAL_IMAGE_ROOT, follow_symlink=True), name="static")
 
 
 # --- 路由 ---

@@ -82,12 +82,14 @@ def cut_and_save_images(root_dir):
 
 
 if __name__ == '__main__':
-    # 请确认这是您存放原始图像的根目录
-    IMAGE_ROOT_DIRECTORY = '/data/lzx/Z13GS2/'
+    # 请确认这是您存放原始图像的根目录（默认读取 LOCAL_IMAGE_ROOT 或手动指定）
+    from dotenv import load_dotenv
+    load_dotenv()
+    IMAGE_ROOT_DIRECTORY = os.getenv('LOCAL_IMAGE_ROOT', '/data/lzx/images')
     
     # 检查目录是否存在
     if not os.path.isdir(IMAGE_ROOT_DIRECTORY):
-        print(f"错误：目录 '{IMAGE_ROOT_DIRECTORY}' 不存在。请检查脚本中的路径。")
+        print(f"错误：目录 '{IMAGE_ROOT_DIRECTORY}' 不存在。请检查脚本中的路径或设置环境变量 LOCAL_IMAGE_ROOT。")
     else:
         cut_and_save_images(IMAGE_ROOT_DIRECTORY)
-        print("\n所有图片处理完成。") 
+        print("\n所有图片处理完成。")

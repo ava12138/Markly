@@ -6,12 +6,18 @@ import logging
 import re
 from pathlib import Path
 from typing import List, Dict, Optional
+import os
 
 from .manager import DatabaseManager
 from . import DB_PATH
 from .student_repo import create_student_if_not_exists
 
 logger = logging.getLogger(__name__)
+
+# 加载环境变量并规范化本地图片根路径
+from dotenv import load_dotenv
+load_dotenv()
+LOCAL_IMAGE_ROOT = os.getenv("LOCAL_IMAGE_ROOT", "/data/lzx/images").rstrip("/")
 
 __all__ = [
     "list_images_by_exam",
@@ -173,7 +179,7 @@ def batch_get_student_question_image_urls(
             if img_root_path and img_path:
                 full_path = str(Path(img_root_path) / img_path)
                 # 构建URL
-                relative_path = full_path.replace("/data/lzx", "/static", 1)
+                relative_path = full_path.replace(LOCAL_IMAGE_ROOT, "/static", 1)
                 url_map[secret_code] = f"{img_base}{relative_path}"
         
         return url_map

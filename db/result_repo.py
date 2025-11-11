@@ -3,6 +3,7 @@ OCR 与阅卷结果相关操作。
 """
 from __future__ import annotations
 import logging
+import os
 from typing import List, Optional, Dict, Any
 
 from .manager import DatabaseManager
@@ -21,10 +22,16 @@ __all__ = [
     "get_results_with_user_info",
     "get_student_completion_status",
     "get_manual_score_for_student_question",
+    "get_results_by_compatison",
 
 ]
 
 logger = logging.getLogger(__name__)
+
+# 加载环境变量并规范化本地图片根路径
+from dotenv import load_dotenv
+load_dotenv()
+LOCAL_IMAGE_ROOT = os.getenv("LOCAL_IMAGE_ROOT", "/data/lzx/images").rstrip("/")
 
 
 # ==================== Backend API 客户端相关 ====================
@@ -196,7 +203,7 @@ def _add_image_urls_to_results_batch(exam_id: str, students_dict: Dict[int, Dict
                     image_path = image_path_map.get(student_id)
                     if image_path:
                         # 将路径转换为URL格式
-                        image_url = str(image_path).replace("/data/lzx", "/static", 1)
+                        image_url = str(image_path).replace(LOCAL_IMAGE_ROOT, "/static", 1)
                         result["image_url"] = f"{img_base}{image_url}"
                     else:
                         result["image_url"] = None
@@ -204,6 +211,104 @@ def _add_image_urls_to_results_batch(exam_id: str, students_dict: Dict[int, Dict
     except Exception as e:
         logger.error(f"批量添加image_url失败: {e}", exc_info=True)
 
+
+def get_results_by_compatison(
+    exam_id: str,
+    comparison_type: Optional[str] = None,
+    compare_flags: Optional[List[int]] = None,
+    question_ids: Optional[List[int]] = None,
+    secret_codes: Optional[List[str]] = None,
+    page: int = 1,
+    page_size: int = 20,
+    order_by: str = "secret_code",
+    order_desc: bool = False
+) -> Dict[str, Any]:
+    """
+    根据质检对比筛选条件获取学生的精简信息（分页）。
+
+    仅返回必要字段以减少传输体积，并提供分页信息：
+    - items: 每项包含 `exam_id`, `question_id`, `student_id`, `secret_code`
+    - pagination: 分页结构（current_page, page_size, total_records, total_pages, has_next, has_prev）
+
+    参数与统计仓库的 `get_quality_comparison_data_fast` 保持一致，避免上层代码改动。
+
+    Args:
+        exam_id: 试卷ID
+        comparison_type: 对比类型（'total' 或 'item' 或 None）
+        compare_flags: 对比标志筛选（列表）
+        question_ids: 题目ID筛选（列表）
+        secret_codes: 学生密号筛选（列表）
+        page: 页码（从1开始）
+        page_size: 每页条数
+        order_by: 排序字段（默认以密号）
+        order_desc: 是否降序
+
+    Returns:
+        包含精简数据的字典：{"items": List[Dict], "pagination": Dict}
+
+    Notes:
+        - 避免 N+1 查询：对当前页所有密号一次性映射为 student_id。
+        - "total" 对比类型时，question_id 为 None。
+    """
+    logger.debug(
+        f"获取质检对比精简数据: exam_id={exam_id}, type={comparison_type}, flags={compare_flags}, qids={question_ids}, page={page}, size={page_size}"
+    )
+
+    # 1) 复用高性能分页查询，获取当前页的密号与题号
+    try:
+        from .stats_repo import get_quality_comparison_data_fast
+        base_data = get_quality_comparison_data_fast(
+            exam_id=exam_id,
+            comparison_type=comparison_type,
+            compare_flags=compare_flags,
+            question_ids=question_ids,
+            secret_codes=secret_codes,
+            page=page,
+            page_size=page_size,
+            order_by=order_by,
+            order_desc=order_desc,
+        )
+    except Exception as e:
+        logger.error(f"质量对比分页查询失败: {e}", exc_info=True)
+        raise
+
+    items = base_data.get("items", []) if isinstance(base_data, dict) else []
+    pagination = base_data.get("pagination", {}) if isinstance(base_data, dict) else {}
+
+    # 2) 批量密号 -> 学生ID 映射，避免逐条查询
+    secret_list = [it.get("secret_code") for it in items if it.get("secret_code")]
+    secret_list = list(dict.fromkeys(secret_list))  # 去重且保留顺序
+
+    secret_to_id: Dict[str, Optional[int]] = {}
+    if secret_list:
+        db = _get_db()
+        try:
+            placeholders = ",".join(["?"] * len(secret_list))
+            sql = f"SELECT id, secret_code FROM students WHERE exam_id = ? AND secret_code IN ({placeholders})"
+            params = [exam_id] + secret_list
+            rows = db.conn.execute(sql, params).fetchall()
+            secret_to_id = {row[1]: row[0] for row in rows}
+        except Exception as e:
+            logger.error(f"批量映射密号到学生ID失败: {e}", exc_info=True)
+        finally:
+            db.close()
+
+    # 3) 生成精简 items 列表
+    slim_items = []
+    for it in items:
+        code = it.get("secret_code")
+        slim_items.append({
+            "exam_id": exam_id,
+            "question_id": it.get("question_id"),
+            "student_id": secret_to_id.get(code),
+            "secret_code": code,
+        })
+
+    logger.info(f"返回质检对比精简数据: {len(slim_items)} 条，page={pagination.get('current_page')} size={pagination.get('page_size')}")
+    return {
+        "items": slim_items,
+        "pagination": pagination,
+    }
 
 def get_results_by_student(exam_id: str, student_id: int) -> Optional[list]:
     """

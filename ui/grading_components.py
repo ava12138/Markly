@@ -80,28 +80,8 @@ class GradingUIComponents(BaseUIComponents):
     @staticmethod
     def _create_model_config_section() -> Tuple[str, str]:
         """OCR/LLM 模型下拉选择"""
-        st.sidebar.subheader("配置模型")
-
-        current_ocr_mode = st.session_state.get("current_ocr_mode")
-        current_grader_mode = st.session_state.get("current_grader_mode")
-
-        # 从 SessionManager 获取可用模式
-        available_modes = SessionManager.get_available_modes()
-        ocr_modes = available_modes.get("ocr_modes", [])
-        grader_modes = available_modes.get("grader_modes", [])
-
-        ocr_mode = st.sidebar.selectbox(
-            "选择OCR识别方式",
-            ocr_modes,
-            index=ocr_modes.index(current_ocr_mode) if current_ocr_mode in ocr_modes else 0,
-            key="ocr_mode_selector"  # 添加唯一key
-        )
-        grader_mode = st.sidebar.selectbox(
-            "选择LLM阅卷方式",
-            grader_modes,
-            index=grader_modes.index(current_grader_mode) if current_grader_mode in grader_modes else 0,
-            key="grader_mode_selector" # 添加唯一key
-        )
+        ocr_mode = "local"
+        grader_mode = "local"
 
         SessionManager.update_ocr_mode(ocr_mode)
         SessionManager.update_grader_mode(grader_mode)

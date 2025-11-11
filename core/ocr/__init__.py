@@ -13,36 +13,15 @@ from core.ocr.postprocess import postprocess_ocr
 
 logger = logging.getLogger(__name__)
 
-# OCR识别器映射表 - 动态构建，支持无GPU环境
-RECOGNIZER_MAP = {}
-
-# 检查是否启用本地GPU模式
-enable_local_gpu = os.getenv("ENABLE_LOCAL_GPU", "true").lower() == "true"
-
-# 尝试导入各种识别器，失败时优雅跳过
+# 仅保留本地 OCR 识别器
 try:
-    from .providers import CloudAPIRecognizer, FastAPIRemoteRecognizer
-    RECOGNIZER_MAP["api"] = CloudAPIRecognizer       # 云端API（阿里云等）
-    RECOGNIZER_MAP["remote"] = FastAPIRemoteRecognizer  # GPU FastAPI 服务
-except ImportError as e:
-    logger.warning(f"导入API识别器失败: {e}")
-
-# 只有在启用本地GPU时才尝试导入本地识别器
-if enable_local_gpu:
-    try:
-        from .providers import LocalRecognizer
-        RECOGNIZER_MAP["local"] = LocalRecognizer        # 本地服务（进程隔离）
-    except ImportError as e:
-        logger.warning(f"导入本地识别器失败（可能是GPU环境缺失）: {e}")
-else:
-    logger.info("本地GPU模式已禁用 (ENABLE_LOCAL_GPU=false)")
-
-# 确保至少有一个识别器可用
-if not RECOGNIZER_MAP:
-    logger.error("无法导入任何OCR识别器，系统将无法正常工作")
-else:
+    from .providers import LocalRecognizer
+    RECOGNIZER_MAP = {"local": LocalRecognizer}
     if os.getenv("OCR_LOG_AVAILABLE_ONCE", "1") == "1":
-        logger.info(f"可用OCR识别器: {list(RECOGNIZER_MAP.keys())}")
+        logger.info("可用OCR识别器: ['local'] (强制本地模式)")
+except ImportError as e:
+    RECOGNIZER_MAP = {}
+    logger.error("无法导入本地OCR识别器，系统将无法正常工作: %s", e)
 
 # 默认提示词（针对试卷文字优化）
 _DEFAULT_PROMPT = (
@@ -57,7 +36,7 @@ __all__ = [
     "RECOGNIZER_MAP",
     "perform_ocr",
     "perform_ocr_by_ids",
-    "perform_ocr_batch_by_exam",
+    "perform_ocr_batch",
 ]
 
 def perform_ocr(
@@ -109,19 +88,14 @@ def perform_ocr_by_ids(
     *,
     question_type: Optional[str] = None,
 ) -> str:
-    """按 exam_id/student_id/question_id 执行 OCR。
+    """按 exam_id/student_id/question_id 执行 OCR（强制本地模式）。
 
-    - remote: 调用 FastAPI 远程微服务 by_ids
-    - local: 读取图片并复用 perform_ocr
+    无论传入的 `mode` 为何，均使用本地识别流程：
+    1. 根据 ID 定位图片路径
+    2. 读取图片并调用 `perform_ocr(image, 'local', ...)`
     """
     try:
-        if mode == "remote":
-            from .providers.fastapi_remote import FastAPIRemoteRecognizer
-            client = FastAPIRemoteRecognizer()
-            text = client.recognize_by_ids(exam_id, student_id, question_id, question_type=question_type)
-            return postprocess_ocr(text, question_id=question_id, question_type=question_type) or "无法从图像中提取任何文字。"
-
-        # local 路径：读取图片再走现有流程
+        # 仅保留 local 路径：读取图片再走现有流程
         from core.image_manager import ImageManager
         image_path = ImageManager.assign_image_to_question(exam_id, student_id, question_id)
         if not image_path or not image_path.exists():
@@ -131,22 +105,6 @@ def perform_ocr_by_ids(
     except Exception as exc:
         logger.error("按ID OCR执行失败: %s", exc, exc_info=True)
         raise
-
-
-def perform_ocr_batch_by_exam(
-    exam_id: str,
-    mode: str,
-) -> List[Dict[str, Any]]:
-    """按考试批量 OCR，返回 [{student_id, question_id, recognized_text}].
-
-    仅在 remote 模式下调用微服务；local 模式请继续使用现有批处理路径。
-    """
-    if mode != "remote":
-        raise ValueError("perform_ocr_batch_by_exam 仅支持 remote 模式。")
-
-    from .providers.fastapi_remote import FastAPIRemoteRecognizer
-    client = FastAPIRemoteRecognizer()
-    return client.recognize_batch_by_exam(exam_id)
 
 def perform_ocr_batch(
     images: List[Image.Image],
@@ -203,7 +161,8 @@ def perform_ocr_batch(
         final_prompts.append(prompt)
     
     try:
-        recognizer = _get_recognizer(mode)
+        # 强制使用本地识别器
+        recognizer = _get_recognizer("local")
         
         # 检查是否支持批处理
         if hasattr(recognizer, 'recognize_batch'):
@@ -255,7 +214,7 @@ def perform_ocr_batch(
 
 
 
-def _get_recognizer(mode: str = "remote", **kwargs) -> BaseOCRRecognizer:
+def _get_recognizer(mode: str = "local", **kwargs) -> BaseOCRRecognizer:
     """
     获取一个OCR识别器的实例。
     这个函数现在只负责创建实例，缓存逻辑由调用方处理。
@@ -270,20 +229,15 @@ def _get_recognizer(mode: str = "remote", **kwargs) -> BaseOCRRecognizer:
     Raises:
         ValueError: 如果请求的模式不存在。
     """
-    # 如果没有可用的识别器，自动回退到远程模式
+    # 如果没有可用的识别器，直接抛错
     if not RECOGNIZER_MAP:
-        logger.warning("本地无可用识别器，自动回退到远程模式")
-        try:
-            from .providers import FastAPIRemoteRecognizer
-            return FastAPIRemoteRecognizer(**kwargs)
-        except ImportError:
-            raise RuntimeError("无法导入任何OCR识别器，请检查环境配置")
+        raise RuntimeError("无可用OCR识别器：本系统已强制本地模式，请检查本地OCR服务依赖。")
     
     recognizer_class = RECOGNIZER_MAP.get(mode)
     logger.info(f"识别器模式: {mode}, 识别器类: {recognizer_class}")
     if not recognizer_class:
         available_modes = list(RECOGNIZER_MAP.keys())
         raise ValueError(f"未知的OCR识别器模式: '{mode}'. 可用模式: {available_modes}")
-    
+
     # 直接创建并返回新实例
     return recognizer_class(**kwargs)

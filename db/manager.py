@@ -224,6 +224,35 @@ class DatabaseManager:
             """
         )
 
+        # tasks 表（异步任务状态持久化）
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                task_id TEXT PRIMARY KEY,
+                task_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                total_items INTEGER DEFAULT 0,
+                completed_items INTEGER DEFAULT 0,
+                success_count INTEGER DEFAULT 0,
+                failed_count INTEGER DEFAULT 0,
+                priority INTEGER DEFAULT 2,
+                callback_url TEXT,
+                user_id INTEGER,
+                exam_id TEXT,
+                parameters TEXT,
+                created_at TIMESTAMP DEFAULT (datetime('now', '+8 hours')),
+                updated_at TIMESTAMP DEFAULT (datetime('now', '+8 hours'))
+            );
+            """
+        )
+
+        cursor.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_tasks_status_type
+            ON tasks (status, task_type);
+            """
+        )
+
         self.conn.commit()
         logger.debug("表结构检查完成 (CREATE TABLE IF NOT EXISTS)。")
 
@@ -246,6 +275,16 @@ class DatabaseManager:
         FOR EACH ROW
         BEGIN
             UPDATE results SET updated_at = (datetime('now', '+8 hours')) WHERE id = OLD.id;
+        END;
+        """)
+
+        # tasks 表的触发器
+        cursor.execute("""
+        CREATE TRIGGER IF NOT EXISTS update_tasks_updated_at
+        AFTER UPDATE ON tasks
+        FOR EACH ROW
+        BEGIN
+            UPDATE tasks SET updated_at = (datetime('now', '+8 hours')) WHERE task_id = OLD.task_id;
         END;
         """)
         logger.info("数据库 `updated_at` 触发器已设置。")

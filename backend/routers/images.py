@@ -12,6 +12,7 @@ from core.image_manager import ImageManager
 from backend.schemas import ImagesResponse, ImageInfo, BaseResponse, create_data_response, create_error_response_pydantic
 from backend.error_codes import ErrorCodes
 import logging
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +20,11 @@ router = APIRouter(
     prefix="/images",
     tags=["图片"],
 )
+
+# 加载环境变量并规范化本地图片根路径
+from dotenv import load_dotenv
+load_dotenv()
+LOCAL_IMAGE_ROOT = os.getenv("LOCAL_IMAGE_ROOT", "/data/lzx/images").rstrip("/")
 
 class AssignImageRequest(BaseModel):
     exam_id: str
@@ -49,7 +55,7 @@ async def assign_image_to_question_endpoint(request: AssignImageRequest):
                 ErrorCodes.STUDENT_NOT_FOUND,
                 "学生不存在或图片不存在"
             )
-        img_url = str(path).replace("/data/lzx", "/static", 1) if path and path.exists() else None
+        img_url = str(path).replace(LOCAL_IMAGE_ROOT, "/static", 1) if path and path.exists() else None
         img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
         if img_url:
             img_url = f"{img_base}{img_url}"

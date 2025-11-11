@@ -72,10 +72,10 @@ class SessionManager:
                 st.session_state.available_modes = api_client.get_available_modes()
             except Exception as e:
                 logger.error(f"获取可用模式失败: {e}")
-                # 在API失败时提供一个安全的回退值
+                # 在API失败时提供一个安全的回退值（仅本地模式）
                 st.session_state.available_modes = {
-                    "ocr_modes": ["remote", "api", "local"],
-                    "grader_modes": ["remote", "api", "local"]
+                    "ocr_modes": ["local"],
+                    "grader_modes": ["local"]
                 }
         return st.session_state.available_modes
 
@@ -546,44 +546,14 @@ class SessionManager:
 
     @staticmethod
     def get_cached_recognizer(mode: str, **kwargs):
-        """获取OCR识别器实例，确保服务实例的复用"""
-        # 动态导入识别器类，支持无GPU环境
-        recognizer_classes = {}
-        
-        try:
-            from core.ocr.providers import CloudAPIRecognizer, FastAPIRemoteRecognizer
-            recognizer_classes["api"] = CloudAPIRecognizer
-            recognizer_classes["remote"] = FastAPIRemoteRecognizer
-        except ImportError:
-            pass
-        
-        # 检查是否启用本地GPU模式
-        import os
-        enable_local_gpu = os.getenv("ENABLE_LOCAL_GPU", "true").lower() == "true"
-        
-        if enable_local_gpu:
-            try:
-                from core.ocr.providers import LocalRecognizer
-                recognizer_classes["local"] = LocalRecognizer
-            except ImportError:
-                pass
-        
-        if mode not in recognizer_classes:
-            available_modes = list(recognizer_classes.keys())
-            raise ValueError(f"未知的OCR识别器模式: '{mode}'. 可用模式: {available_modes}")
-        
-        recognizer_class = recognizer_classes[mode]
-        
+        """获取OCR识别器实例（仅本地模式）。"""
+        # 仅保留本地识别器
+        from core.ocr.providers import LocalRecognizer
+        if mode != "local":
+            raise ValueError("本系统已限制为仅本地OCR模式，请使用 mode='local'.")
         # 本地模式：确保OCRService的复用
-        if mode == "local":
-            SessionManager.get_cached_ocr_service(**kwargs)
-            return recognizer_class(**kwargs)
-        else:
-            # API/vLLM模式：缓存轻量级的客户端对象
-            cache_key = f"ocr_recognizer_{mode}_{hash(str(sorted(kwargs.items())))}"
-            if cache_key not in st.session_state:
-                st.session_state[cache_key] = recognizer_class(**kwargs)
-            return st.session_state[cache_key]
+        SessionManager.get_cached_ocr_service(**kwargs)
+        return LocalRecognizer(**kwargs)
 
     @staticmethod
     def get_cached_ocr_service(**kwargs):

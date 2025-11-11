@@ -59,6 +59,7 @@ from .result_repo import (
     get_ungraded_results,
     get_results_with_user_info,
     get_manual_score_for_student_question,
+    get_results_by_compatison,
 )
 from .student_repo import (
     create_student_if_not_exists,
@@ -125,6 +126,15 @@ from .stats_repo import (
     get_quality_comparison_global_stats,
     get_quality_comparison_export_rows,
 )
+from .task_repo import (
+    create_task_record,
+    update_task_progress,
+    set_task_failed,
+    cancel_task_record,
+    get_task_record,
+    update_task_priority,
+    list_tasks as list_task_records,
+)
 
 # --- 统一导出所有公共 API ---
 __all__ = [
@@ -172,6 +182,7 @@ __all__ = [
     "get_student_completion_status",
     "get_ungraded_results",
     "get_manual_score_for_student_question",
+    "get_results_by_compatison",
     # --- 用户管理 (user_repo) ---
     "create_user",
     "get_user_by_username",
@@ -216,4 +227,12 @@ __all__ = [
     "clear_results_by_question_and_score",
     "export_exam_scores_to_csv",
     "export_total_score_diff_to_txt",
+    # --- 任务管理 (task_repo) ---
+    "create_task_record",
+    "update_task_progress",
+    "set_task_failed",
+    "cancel_task_record",
+    "get_task_record",
+    "update_task_priority",
+    "list_task_records",
 ]
