@@ -151,10 +151,17 @@ class ComparisonUIComponents:
 
             export_format_label = st.selectbox(
                 "导出格式",
-                options=["CSV", "DBF"],
+                options=["CSV", "XLSX"],
                 key="export_format",
             )
             export_format = export_format_label.lower()
+
+            include_comment = st.checkbox(
+                "导出评分理由",
+                key="export_include_comment",
+                help="逐题CSV在末尾追加评分理由列（来自results.grader_comment）",
+                value=False,
+            )
 
             # 使用上面的筛选控件解析导出筛选
             exp_question_id, exp_compare_flag = ComparisonUIComponents._parse_filter_conditions(
@@ -188,6 +195,7 @@ class ComparisonUIComponents:
                             question_ids=question_ids,
                             secret_codes=None,
                             export_format=export_format,
+                            include_comment=include_comment,
                         )
 
                         st.session_state['export_payload'] = {
@@ -543,6 +551,8 @@ class ComparisonUIComponents:
                 item_page_num = st.number_input("页码", min_value=1, value=1, step=1, key="item_page_num")
             with col5:
                 item_secret_code_search = st.text_input("搜索学生密号", key="item_secret_code_search", placeholder="输入密号搜索")
+            with col6:
+                item_threshold_input = st.text_input("对比阈值", key="item_threshold_input", placeholder="3")
         
         # 获取逐题数据
         item_secret_codes = [item_secret_code_search] if item_secret_code_search and item_secret_code_search.strip() else None
@@ -592,7 +602,7 @@ class ComparisonUIComponents:
         with col2:
             st.html(f"""
             <div class="metric-card" style="--accent-color: #28a745; --accent-color-light: #20c997;">
-                <div class="metric-title">逐题一致</div>
+                <div class="metric-title">一致</div>
                 <div class="metric-value">{item_stats["match_count"]}</div>
                 <div class="metric-delta" style="background: rgba(40, 167, 69, 0.1); color: #28a745;">{item_stats['match_rate']:.1f}%</div>
             </div>
@@ -601,7 +611,7 @@ class ComparisonUIComponents:
         with col3:
             st.html(f"""
             <div class="metric-card" style="--accent-color: #0c5460; --accent-color-light: #17a2b8;">
-                <div class="metric-title">逐题阈值内</div>
+                <div class="metric-title">阈值内</div>
                 <div class="metric-value">{item_stats["threshold_count"]}</div>
                 <div class="metric-delta" style="background: rgba(12, 84, 96, 0.1); color: #0c5460;">{item_stats['threshold_rate']:.1f}%</div>
             </div>
@@ -609,23 +619,14 @@ class ComparisonUIComponents:
         
         with col4:
             st.html(f"""
-            <div class="metric-card" style="--accent-color: #dc3545; --accent-color-light: #fd7e14;">
-                <div class="metric-title">逐题不一致</div>
-                <div class="metric-value">{item_stats["mismatch_count"]}</div>
-                <div class="metric-delta" style="background: rgba(220, 53, 69, 0.1); color: #dc3545;">{item_stats['mismatch_rate']:.1f}%</div>
+            <div class="metric-card" style="--accent-color: #20c997; --accent-color-light: #17a2b8;">
+                <div class="metric-title">奖励分</div>
+                <div class="metric-value">{item_stats.get("reward_count", 0)}</div>
+                <div class="metric-delta" style="background: rgba(32, 201, 151, 0.1); color: #20c997;">{item_stats.get('reward_rate', 0.0):.1f}%</div>
             </div>
             """)
         
         with col5:
-            st.html(f"""
-            <div class="metric-card" style="--accent-color: #6f42c1; --accent-color-light: #e83e8c;">
-                <div class="metric-title">逐题异常</div>
-                <div class="metric-value">{item_stats["anomaly_count"]}</div>
-                <div class="metric-delta" style="background: rgba(111, 66, 193, 0.1); color: #6f42c1;">{item_stats['anomaly_rate']:.1f}%</div>
-            </div>
-            """)
-        
-        with col6:
             st.html(f"""
             <div class="metric-card" style="--accent-color: #fd7e14; --accent-color-light: #ffc107;">
                 <div class="metric-title">高质量</div>
@@ -634,12 +635,21 @@ class ComparisonUIComponents:
             </div>
             """)
         
+        with col6:
+            st.html(f"""
+            <div class="metric-card" style="--accent-color: #dc3545; --accent-color-light: #fd7e14;">
+                <div class="metric-title">不一致</div>
+                <div class="metric-value">{item_stats["mismatch_count"]}</div>
+                <div class="metric-delta" style="background: rgba(220, 53, 69, 0.1); color: #dc3545;">{item_stats['mismatch_rate']:.1f}%</div>
+            </div>
+            """)
+        
         with col7:
             st.html(f"""
-            <div class="metric-card" style="--accent-color: #20c997; --accent-color-light: #17a2b8;">
-                <div class="metric-title">奖励分</div>
-                <div class="metric-value">{item_stats.get("reward_count", 0)}</div>
-                <div class="metric-delta" style="background: rgba(32, 201, 151, 0.1); color: #20c997;">{item_stats.get('reward_rate', 0.0):.1f}%</div>
+            <div class="metric-card" style="--accent-color: #6f42c1; --accent-color-light: #e83e8c;">
+                <div class="metric-title">异常</div>
+                <div class="metric-value">{item_stats["anomaly_count"]}</div>
+                <div class="metric-delta" style="background: rgba(111, 66, 193, 0.1); color: #6f42c1;">{item_stats['anomaly_rate']:.1f}%</div>
             </div>
             """)
 
@@ -835,9 +845,6 @@ class ComparisonUIComponents:
         """
         # 获取当前试卷ID
         exam_id = st.session_state.get('current_exam_id')
-        if not exam_id:
-            # 如果没有exam_id，回退到基于当前页数据的统计
-            return ComparisonUIComponents._calculate_stats_from_current_page(items)
         
         # 如果有筛选条件，调用带筛选的API
         if question_id is not None or compare_flag is not None:
@@ -914,46 +921,3 @@ class ComparisonUIComponents:
             })
         
         return result
-
-    @staticmethod
-    def _calculate_stats_from_current_page(items: List[dict]) -> dict:
-        """
-        基于当前页数据计算统计信息（回退方案）
-        
-        Args:
-            items: 当前页的数据项
-            
-        Returns:
-            dict: 统计信息字典
-        """
-        total_count = len(items)
-        match_count = sum(1 for item in items if item.get("compare_flag") == 1)
-        threshold_count = sum(1 for item in items if item.get("compare_flag") == 2)
-        mismatch_count = sum(1 for item in items if item.get("compare_flag") == 0)
-        anomaly_count = sum(1 for item in items if item.get("compare_flag") == 3)
-        high_quality_count = sum(1 for item in items if item.get("compare_flag") == 4)
-        reward_count = sum(1 for item in items if item.get("compare_flag") == 5)
-        
-        # 计算比例
-        match_rate = (match_count / total_count) if total_count > 0 else 0.0
-        threshold_rate = (threshold_count / total_count) if total_count > 0 else 0.0
-        mismatch_rate = (mismatch_count / total_count) if total_count > 0 else 0.0
-        anomaly_rate = (anomaly_count / total_count) if total_count > 0 else 0.0
-        high_quality_rate = (high_quality_count / total_count) if total_count > 0 else 0.0
-        reward_rate = (reward_count / total_count) if total_count > 0 else 0.0
-        
-        return {
-            "total_count": total_count,
-            "match_count": match_count,
-            "threshold_count": threshold_count,
-            "mismatch_count": mismatch_count,
-            "anomaly_count": anomaly_count,
-            "high_quality_count": high_quality_count,
-            "reward_count": reward_count,
-            "match_rate": match_rate,
-            "threshold_rate": threshold_rate,
-            "mismatch_rate": mismatch_rate,
-            "anomaly_rate": anomaly_rate,
-            "high_quality_rate": high_quality_rate,
-            "reward_rate": reward_rate,
-        }

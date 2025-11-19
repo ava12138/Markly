@@ -694,7 +694,8 @@ class APIClient:
         compare_flags: Optional[List[int]] = None,
         question_ids: Optional[List[int]] = None,
         secret_codes: Optional[List[str]] = None,
-        export_format: str = "dbf",
+        export_format: str = "xlsx",
+        include_comment: bool = False,
         timeout: int = None,
     ) -> Dict[str, Any]:
         """
@@ -723,6 +724,7 @@ class APIClient:
         params = {
             "export_format": export_format,
             "export_scope": export_scope,
+            "include_comment": include_comment,
         }
         url = f"{self.api_base.rstrip('/')}/{endpoint.lstrip('/')}"
         headers = self._get_headers()

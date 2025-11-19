@@ -18,7 +18,7 @@ import argparse
 import re
 import json
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, Tuple, Optional
 from difflib import SequenceMatcher
 import sys
 import shutil
@@ -216,8 +216,20 @@ def similarity_score(a: str, b: str) -> float:
     return float(SequenceMatcher(None, a, b).ratio())
 
 
-def evaluate(exam_id: str, annotations: Dict[str, Dict], dump_path: str = None) -> None:
-    """执行评估并打印结果汇总。"""
+def evaluate(
+    exam_id: str,
+    annotations: Dict[str, Dict],
+    dump_path: Optional[str] = None,
+    out_txt: Optional[str] = None,
+) -> None:
+    """执行评估并打印结果汇总。
+
+    Args:
+        exam_id: 考试ID
+        annotations: 标注数据字典
+        dump_path: 不匹配样本的JSON保存路径
+        out_txt: 评估报告TXT文件名（保存到当前工作目录）
+    """
     total_items = 0
     total_score = 0.0
 
@@ -434,7 +446,7 @@ def evaluate(exam_id: str, annotations: Dict[str, Dict], dump_path: str = None) 
 
     # 保存TXT到当前工作目录
     try:
-        out_path = Path.cwd() / args.out_txt  # type: ignore[name-defined]
+        out_path = Path.cwd() / (out_txt or "ocr_eval_report.txt")
         with out_path.open("w", encoding="utf-8") as f:
             for line in txt_lines:
                 f.write(strip_ansi(line) + "\n")
@@ -466,7 +478,12 @@ def main() -> None:
     dataset_dir = Path(args.dataset_dir)
     ann_path = Path(args.annotation_file) if args.annotation_file else (dataset_dir / "math_annotations.json")
     annotations = load_annotations(ann_path)
-    evaluate(args.exam_id, annotations, dump_path=args.dump_mismatches_json)
+    evaluate(
+        args.exam_id,
+        annotations,
+        dump_path=args.dump_mismatches_json,
+        out_txt=args.out_txt,
+    )
 
 
 if __name__ == "__main__":

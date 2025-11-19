@@ -200,6 +200,13 @@ class DashboardUIComponents:
                     help="local: 本地GPU模式，remote: 远程服务器，api: 云端API",
                     key="ocr_mode_selector"
                 )
+                recognition_model_dashboard = st.selectbox(
+                    "识别模型",
+                    ["混合识别", "手写专用", "公式专用", "复杂版面专用"],
+                    index=0,
+                    key="recognition_model_selector_dashboard"
+                )
+                st.session_state["recognition_model_display_dashboard"] = recognition_model_dashboard
                 
                 # 显示模式说明
                 mode_descriptions = {
@@ -251,12 +258,18 @@ class DashboardUIComponents:
                 grade_mode = st.selectbox(
                     "选择评分模式", 
                     ["local", "remote", "api"],
-                    index=0,  # 默认选择api
+                    index=0,  # 默认选择local
                     help="local: 本地GPU模式，remote: 远程服务器，api: 云端API",
                     key="grade_mode_selector"
                 )
-                st.caption(f"💡 当前评分模式: {grade_mode}")
-                
+                grade_model_dashboard = st.selectbox(
+                    "阅卷模型",
+                    ["过程增强模型", "通用模型"],
+                    index=0,
+                    key="grade_model_selector_dashboard"
+                )
+                st.session_state["grade_model_display_dashboard"] = grade_model_dashboard   
+                st.caption(f"💡 当前评分模式: {grade_mode}")             
                 # 评分启动按钮
                 if st.button("🚀 启动批量评分", key="start_batch_grade", use_container_width=True):
                     try:

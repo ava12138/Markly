@@ -83,6 +83,14 @@ class GradingUIComponents(BaseUIComponents):
         ocr_mode = "local"
         grader_mode = "local"
 
+        recognition_model = st.sidebar.selectbox(
+            "识别模型",
+            ["混合识别", "手写专用", "公式专用", "复杂版面专用"],
+            index=0,
+            key="recognition_model_selector_sidebar",
+        )
+        st.session_state["recognition_model_display_sidebar"] = recognition_model
+
         SessionManager.update_ocr_mode(ocr_mode)
         SessionManager.update_grader_mode(grader_mode)
 
@@ -674,6 +682,31 @@ class GradingUIComponents(BaseUIComponents):
                 st.caption("**解析:** 未提供")
 
     @staticmethod
+    def _is_innovative_by_comment(comment: Optional[str]) -> bool:
+        """
+        根据评语关键词判断是否为创新解法。
+
+        Args:
+            comment: AI评语文本
+
+        Returns:
+            若包含表征“方法不同但数学等价”的关键词则返回True，否则False。
+        """
+        if not comment:
+            return False
+        text = str(comment)
+        keywords = [
+            "采用了不同的方法",
+            "不同的方法",
+            "表达形式略有不同",
+            "数学上是等价",
+            "数学等价",
+            "等价的",
+            "思路不同但等价",
+        ]
+        return any(k in text for k in keywords)
+
+    @staticmethod
     def _display_grading_result(
         question: Question, student: Dict, exam_paper: ExamPaper, grader_mode: str, user_id: int = None, key_prefix: str = ""
     ):
@@ -702,14 +735,29 @@ class GradingUIComponents(BaseUIComponents):
         comment = st.session_state.get(SessionManager.get_comment_key(student["id"], question.id, key_prefix))
         manual_score = SessionManager.get_manual_score(student["id"], question.id, key_prefix)
         with st.container(border=True, height=200):
-            col1, col2, col3 = st.columns([1, 1, 1])
+            col1, col2, col3, col4 = st.columns([1, 1, 1, 1])
             with col1:
                 st.metric("AI评分", f"{ai_score or 0} / {question.score}")
             with col2:
                 st.metric("人工评分", f"{manual_score or 0} / {question.score}")
             with col3:
+                is_innovative = (
+                    float(ai_score or 0) == 15.0 and float(manual_score or 0) == 15.0 and
+                    GradingUIComponents._is_innovative_by_comment(comment)
+                )
+                if is_innovative:
+                    st.html('<div style="height: 10px;"></div>')
+                    st.html(
+                        """
+                        <div style="width:100%;height:38px;display:flex;align-items:center;justify-content:center;">
+                          <span style="background:#fff3cd;color:#fd7e14;border:1px solid #ffe8a1;padding:6px 10px;border-radius:12px;font-weight:600;">✨ 创新解法</span>
+                        </div>
+                        """
+                    )
+                else:
+                    st.empty()
+            with col4:
                 if ai_score is not None:
-                    # 添加足够的空间让按钮对齐到底部
                     st.html('<div style="height: 10px;"></div>')
                     if st.button("编辑AI分数", key=f"{key_prefix}_edit_ai_score_{student['id']}_{question.id}"):
                         st.session_state[f"{key_prefix}_show_edit_ai_score_{student['id']}_{question.id}"] = True

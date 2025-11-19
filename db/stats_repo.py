@@ -847,7 +847,7 @@ def get_quality_comparison_export_rows(
         
         # 根据 comparison_type 动态调整映射
         # 字段顺序（total）：exam_id, secret_code, mh, manual_score, ai_score, absent, score_diff, threshold, compare_flag, comparison_type
-        # 字段顺序（item）：exam_id, secret_code, mh, question_id, manual_score, ai_score, absent(NULL), score_diff, threshold, compare_flag, comparison_type
+        # 字段顺序（item）：exam_id, secret_code, mh, question_id, manual_score, ai_score, grader_comment, absent(NULL), score_diff, threshold, compare_flag, comparison_type
         if comparison_type == "total":
             result = [
                 {
@@ -855,7 +855,7 @@ def get_quality_comparison_export_rows(
                     "mh": row[2],
                     "人工分数": row[3],
                     "ai分数": row[4],
-                    "分差": row[6]
+                    "分差": row[5]
                 } for row in rows
             ]
         else:  # item
@@ -866,7 +866,8 @@ def get_quality_comparison_export_rows(
                     "题号": row[3],
                     "人工分数": row[4],
                     "ai分数": row[5],
-                    "分差": row[7]
+                    "分差": row[6],
+                    "评分理由": row[7],
                 } for row in rows
             ]
 
@@ -929,6 +930,7 @@ def _build_export_comparison_sql(exam_id: str, thresholds: Any, comparison_type:
             d.question_id,
             d.manual_score,
             d.ai_score,
+            d.grader_comment,
             NULL as absent,
             ABS(d.manual_score - d.ai_score) as score_diff,
             ({threshold_case_sql}) as threshold,
@@ -942,6 +944,7 @@ def _build_export_comparison_sql(exam_id: str, thresholds: Any, comparison_type:
                 r.question_id, 
                 COALESCE(ms_agg.manual_score, 0) as manual_score,
                 r.score as ai_score,
+                r.grader_comment as grader_comment,
                 q.score as question_score
             FROM results r
             LEFT JOIN students s ON r.exam_id = s.exam_id AND r.student_id = s.id

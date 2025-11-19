@@ -126,7 +126,8 @@ class ComparisonService:
         compare_flags: Optional[List[int]] = None,
         question_ids: Optional[List[int]] = None,
         secret_codes: Optional[List[str]] = None,
-        export_format: str = "dbf",
+        export_format: str = "xlsx",
+        include_comment: bool = False,
     ) -> Dict[str, Any]:
         """
         导出质量对比数据，返回字节、文件名与MIME类型。
@@ -140,7 +141,19 @@ class ComparisonService:
                 question_ids=question_ids,
                 secret_codes=secret_codes,
                 export_format=export_format,
+                include_comment=include_comment,
             )
         except Exception as e:
             logger.error(f"导出质量对比数据失败: {e}")
             raise
+
+    @staticmethod
+    def update_threshold_placeholder(exam_id: str, threshold: float) -> None:
+        """
+        前端占位：更新后端对比阈值的占位方法。
+        目前不执行任何后端调用，仅为UI接线预留接口。
+        """
+        try:
+            _ = (exam_id, threshold)
+        except Exception as e:
+            logger.debug(f"占位阈值更新失败: {e}")

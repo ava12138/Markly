@@ -9,6 +9,7 @@ scores_Z13GS2.csv
 *.so
 database.md
 ocr_test_dataset/
+.trae/
 .specstory/
 data/
 log/
@@ -215,3 +216,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+ocr_eval_report_fake.txt
+.gitignore
+ocr_eval_report.txt

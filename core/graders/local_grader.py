@@ -1,3 +1,4 @@
+from __future__ import annotations
 """
 使用本地Transformer大模型进行阅卷的实现。
 
@@ -52,6 +53,7 @@ class LocalGrader(BaseGrader):
         self.model_name = model_name or os.getenv("GRADE_LOCAL_MODEL_NAME", "Qwen2.5-7B-Instruct")
         self.device_map = device_map
         self.max_new_tokens = max_new_tokens or int(os.getenv("GRADE_MAX_NEW_TOKENS", "1024"))
+        self.input_max_length = int(os.getenv("GRADE_INPUT_MAX_LENGTH", "2048"))
         # 温度统一从环境变量读取（适用于所有题型）
         self.temperature = float(os.getenv("GRADE_TEMPERATURE", "0.7"))
         # 采样参数（仅在启用采样时生效）
@@ -64,22 +66,12 @@ class LocalGrader(BaseGrader):
         
         # 缓存system_prompt，避免重复获取
         self.system_prompt = GraderPrompts.get_system_prompt()
-        
-        # 预构建chat模板前缀，避免重复拼接
-        self.chat_template_fallback_prefix = f"<|system|>\n{self.system_prompt}\n<|user|>\n"
-        
+                
         # 运行时对象
         self.model = None
         self.tokenizer = None
         
-        # 模板缓存：预构建系统消息模板，避免重复apply_chat_template
-        self._chat_template_cache = {}
-        self._supports_chat_template = None
-
         self._load_model()
-        
-        # 初始化模板缓存
-        self._initialize_template_cache()
         
         logger.info(f"本地阅卷器已初始化，模型: {self.model_name}")
 
@@ -108,80 +100,60 @@ class LocalGrader(BaseGrader):
 
             self.model.eval()
             self.tokenizer = AutoTokenizer.from_pretrained(self.model_name, trust_remote_code=True)
+            # 固定截断与填充策略
+            try:
+                self.tokenizer.truncation_side = "left"
+                self.tokenizer.padding_side = "right"
+            except Exception:
+                pass
         except Exception as e:
             logger.error(f"本地阅卷模型加载失败: {e}", exc_info=True)
             raise
 
     def _initialize_template_cache(self):
         """
-        初始化模板缓存，预构建常用的chat模板。
+        保留占位以兼容旧接口，不再预缓存模板，改为标准messages构造。
         """
-        try:
-            # 测试tokenizer是否支持chat_template
-            test_messages = [
-                {"role": "system", "content": self.system_prompt},
-                {"role": "user", "content": "test"},
-            ]
-            test_template = self.tokenizer.apply_chat_template(
-                test_messages, tokenize=False, add_generation_prompt=True
-            )
-            self._supports_chat_template = True
-            
-            # 预构建系统消息部分的模板（不包含用户消息）
-            system_only_messages = [{"role": "system", "content": self.system_prompt}]
-            self._system_template_prefix = self.tokenizer.apply_chat_template(
-                system_only_messages, tokenize=False, add_generation_prompt=False
-            )
-            
-            logger.info("Chat模板缓存初始化成功")
-        except Exception as e:
-            logger.debug(f"Chat模板不支持或初始化失败，将使用回退方案: {e}")
-            self._supports_chat_template = False
-            self._system_template_prefix = self.chat_template_fallback_prefix.rstrip("\n")
+        return
 
     def _get_formatted_text(self, prompt: str) -> str:
         """
-        高效获取格式化的文本，使用缓存避免重复模板处理。
-        
-        Args:
-            prompt: 用户提示词
-            
-        Returns:
-            格式化后的完整文本
+        标准构造：直接使用messages并通过apply_chat_template生成输入文本。
         """
-        if self._supports_chat_template:
-            try:
-                # 直接构建完整消息并应用模板（避免分步处理）
-                messages = [
-                    {"role": "system", "content": self.system_prompt},
-                    {"role": "user", "content": prompt},
-                ]
-                return self.tokenizer.apply_chat_template(
-                    messages, 
-                    tokenize=False, 
-                    add_generation_prompt=True,
-                    response_format={"type": "json_object"}  # 恢复JSON格式要求
-                )
-            except Exception:
-                # 回退到预构建的模板
-                return f"{self.chat_template_fallback_prefix}{prompt}\n<|assistant|>"
-        else:
-            # 使用预构建的回退模板
-            return f"{self.chat_template_fallback_prefix}{prompt}\n<|assistant|>"
+        messages = [
+            {"role": "system", "content": self.system_prompt},
+            {"role": "user", "content": prompt},
+        ]
+        return self.tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
 
     def _build_prompt(self, question: Question, student_answer: str) -> str:
         return GraderPrompts.get_prompt(question, student_answer)
-
-
 
     def _generate_and_parse(self, prompt: str, temperature: float, max_score: float) -> Tuple[float, str]:
         """
         构建chat输入，调用本地模型生成，并解析为 (score, rationale)。
         """
         try:
-            # 使用优化的模板格式化方法
-            text = self._get_formatted_text(prompt)
-            inputs = self.tokenizer(text, return_tensors="pt")
+            # 标准messages构造 → 文本 → 带截断的tokenization
+            messages = [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": prompt},
+            ]
+            text = self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+            inputs = self.tokenizer(
+                text,
+                truncation=True,
+                max_length=self.input_max_length,
+                return_tensors="pt",
+            )
             inputs = {k: v.to(self.model.device) for k, v in inputs.items()}
 
             # 当 temperature > 0 时启用采样
@@ -218,11 +190,14 @@ class LocalGrader(BaseGrader):
                     output_ids = self.model.generate(
                         **inputs,
                         **gen_kwargs,
+                        pad_token_id=self.tokenizer.eos_token_id,
+                        eos_token_id=self.tokenizer.eos_token_id,
                     )
 
             # 仅取生成的新增token对应文本
             gen_ids = output_ids[0][inputs["input_ids"].shape[1]:]
             output_text = self.tokenizer.decode(gen_ids, skip_special_tokens=True)
+            output_text = self._strip_echo(output_text, text)
 
             # 显式删除张量引用，释放GPU显存
             try:
@@ -317,24 +292,23 @@ class LocalGrader(BaseGrader):
         
         logger.info(f"开始本地批量评分: 共 {total} 道题，批次大小: {batch_size}")
 
-        # 预处理：将无需调用模型的题目直接评分；其余题目准备文本输入
+        # 预处理：将无需调用模型的题目准备为并行任务；其余题目准备文本输入
         subjective_indices: List[int] = []
         subjective_texts: List[str] = []
         subjective_qids: List[int] = []
         subjective_max_scores: List[float] = []
+        fill_indices: List[int] = []
+        fill_questions: List[Question] = []
+        fill_answers: List[str] = []
 
         finished = 0
 
         for i, (question, st_answer) in enumerate(zip(questions, student_answers)):
             try:
                 if question.question_type == "fill_blank":
-                    cleaned = clean_recognition_text_for_matching(st_answer, question.id)
-                    score, rationale = self._grade_fill_blank(question, cleaned)
-                    results[i] = (question.id, score, rationale)
-                    success_count += 1
-                    finished += 1
-                    if on_progress:
-                        on_progress(finished / total, f"已完成 {finished}/{total} 题")
+                    fill_indices.append(i)
+                    fill_questions.append(question)
+                    fill_answers.append(st_answer)
                     continue
 
                 if is_blank_answer(st_answer):
@@ -345,13 +319,22 @@ class LocalGrader(BaseGrader):
                         on_progress(finished / total, f"已完成 {finished}/{total} 题")
                     continue
 
-                # 使用优化的模板格式化方法
+                # 标准messages构造与预编码
                 prompt = self._build_prompt(question, st_answer)
-                text = self._get_formatted_text(prompt)
+                messages = [
+                    {"role": "system", "content": self.system_prompt},
+                    {"role": "user", "content": prompt},
+                ]
 
                 # 只有主观题需要调用模型生成
                 if question.question_type == "subjective":
                     subjective_indices.append(i)
+                    # 将messages转换为文本，后续统一批量tokenize+pad
+                    text = self.tokenizer.apply_chat_template(
+                        messages,
+                        tokenize=False,
+                        add_generation_prompt=True,
+                    )
                     subjective_texts.append(text)
                     subjective_qids.append(question.id)
                     subjective_max_scores.append(question.score)
@@ -370,109 +353,60 @@ class LocalGrader(BaseGrader):
                 if on_progress:
                     on_progress(finished / total, f"已完成 {finished}/{total} 题")
 
-        def _run_batches(texts: List[str], indices: List[int], qids: List[int], max_scores: List[float], do_sample: bool, temperature: float):
-            nonlocal finished, success_count, failed_count
-            if not texts:
-                return
-            for start in range(0, len(texts), batch_size):
-                end = start + batch_size
-                chunk_texts = texts[start:end]
-                chunk_indices = indices[start:end]
-                chunk_qids = qids[start:end]
-                chunk_max_scores = max_scores[start:end]
-
-                try:
-                    inputs = self.tokenizer(chunk_texts, padding=True, truncation=True, max_length=1024, return_tensors="pt")
-                    inputs = {k: v.to(self.model.device) for k, v in inputs.items()}
-
-                    gen_kwargs: Dict[str, Any] = {
-                        "max_new_tokens": self.max_new_tokens,
-                        "do_sample": do_sample,
-                    }
-                    if do_sample:
-                        gen_kwargs.update({
-                            "temperature": float(temperature),
-                            "top_p": self.top_p,
-                            "top_k": self.top_k,
-                            "repetition_penalty": self.repetition_penalty,
-                            "pad_token_id": self.tokenizer.eos_token_id,    # 填充标记（使用EOS作为PAD）
-                            "eos_token_id": self.tokenizer.eos_token_id,    # 结束标记
-                        })
-
-                    with torch.no_grad():
+        # 并行处理填空题评分
+        if fill_indices:
+            try:
+                from concurrent.futures import ThreadPoolExecutor, as_completed
+                concurrency = int(os.getenv("GRADE_CONCURRENCY", "8"))
+                with ThreadPoolExecutor(max_workers=concurrency) as executor:
+                    future_to_idx = {}
+                    for idx, q, ans in zip(fill_indices, fill_questions, fill_answers):
+                        cleaned = clean_recognition_text_for_matching(ans, q.id)
+                        fut = executor.submit(self._grade_fill_blank, q, cleaned)
+                        future_to_idx[fut] = idx
+                    for fut in as_completed(future_to_idx):
+                        i = future_to_idx[fut]
+                        qid = questions[i].id
                         try:
-                            output_ids = self.model.generate(
-                                **inputs,
-                                **gen_kwargs,
-                                min_p=self.min_p if do_sample else None,
-                            )
-                        except TypeError:
-                            # min_p 不支持时去掉
-                            output_ids = self.model.generate(
-                                **inputs,
-                                **gen_kwargs,
-                            )
-
-                    # 🚀 优化：向量化计算输入长度，避免逐样本循环
-                    attn = inputs.get("attention_mask")
-                    if attn is not None:
-                        # 批量计算所有样本的输入长度
-                        input_lengths = attn.sum(dim=1)  # 形状: [batch_size]
-                    else:
-                        # 所有样本使用相同的输入长度
-                        input_len = inputs["input_ids"].shape[1]
-                        input_lengths = torch.full((output_ids.shape[0],), input_len, device=output_ids.device)
-                    
-                    # 批量截取新增token
-                    generated_ids = []
-                    for i, input_len in enumerate(input_lengths):
-                        gen_ids = output_ids[i][int(input_len):]
-                        generated_ids.append(gen_ids)
-
-                    output_texts = self.tokenizer.batch_decode(
-                        generated_ids,
-                        skip_special_tokens=True,
-                        clean_up_tokenization_spaces=True,
-                    )
-
-                    # 解析为 (score, rationale) 并写入结果（使用宽松解析）
-                    for j, out_text in enumerate(output_texts):
-                        qid = chunk_qids[j]
-                        max_s = float(chunk_max_scores[j])
-                        try:
-                            score, rationale = self._parse_score_and_rationale(out_text, max_s)
-                            results[chunk_indices[j]] = (qid, score, rationale)
+                            score, rationale = fut.result()
+                            results[i] = (qid, score, rationale)
                             success_count += 1
-                            # 立即输出单题完成信息
-                            truncated_rationale = rationale[:100] + "..." if len(rationale) > 100 else rationale
-                            logger.info(f"✓ 题目 {qid} 评分完成: {score}分 - {truncated_rationale}")
-                        except Exception as parse_err:
-                            results[chunk_indices[j]] = (qid, 0.0, f"解析评分结果失败: {parse_err}")
+                        except Exception as e:
+                            results[i] = (qid, 0.0, f"阅卷失败: {e}")
                             failed_count += 1
-                            logger.info(f"✗ 题目 {qid} 评分失败: {parse_err}")
-
-                except Exception as batch_err:
-                    # 当前批次整体失败，逐项回退为错误信息
-                    for j in range(len(chunk_indices)):
-                        results[chunk_indices[j]] = (chunk_qids[j], 0.0, f"批量生成失败: {batch_err}")
-                        failed_count += 1
-
-                finally:
-                    # 显式删除张量引用，释放GPU显存
+                        finished += 1
+                        if on_progress:
+                            on_progress(finished / total, f"已完成 {finished}/{total} 题")
+            except Exception as e:
+                # 并行失败回退为串行
+                for idx, q, ans in zip(fill_indices, fill_questions, fill_answers):
                     try:
-                        del inputs, output_ids, generated_ids
-                    except:
-                        pass
-                    
-                    # 强制清理CUDA缓存和垃圾回收
-                    torch.cuda.empty_cache()
-                    gc.collect()
-                    
-                    finished += len(chunk_indices)
+                        cleaned = clean_recognition_text_for_matching(ans, q.id)
+                        score, rationale = self._grade_fill_blank(q, cleaned)
+                        results[idx] = (q.id, score, rationale)
+                        success_count += 1
+                    except Exception as err:
+                        results[idx] = (q.id, 0.0, f"阅卷失败: {err}")
+                        failed_count += 1
+                    finished += 1
                     if on_progress:
                         on_progress(finished / total, f"已完成 {finished}/{total} 题")
 
-        _run_batches(subjective_texts, subjective_indices, subjective_qids, subjective_max_scores, do_sample=True, temperature=self.temperature)
+        state = {"finished": finished, "success_count": success_count, "failed_count": failed_count}
+        self._run_batches(
+            texts=subjective_texts,
+            indices=subjective_indices,
+            qids=subjective_qids,
+            max_scores=subjective_max_scores,
+            do_sample=True,
+            temperature=self.temperature,
+            batch_size=batch_size,
+            on_progress=on_progress,
+            total=total,
+            results=results,
+            state=state,
+        )
+        finished, success_count, failed_count = state["finished"], state["success_count"], state["failed_count"]
 
         # 计算总耗时并记录统计信息
         end_time = time.time()
@@ -481,6 +415,122 @@ class LocalGrader(BaseGrader):
         logger.info(f"本地批量评分完成! 总计: {total} 道题, 成功: {success_count}, 失败: {failed_count}, 耗时: {duration:.2f}秒")
 
         return [r for r in results if r is not None]
+
+    def _run_batches(
+        self,
+        texts: List[str],
+        indices: List[int],
+        qids: List[int],
+        max_scores: List[float],
+        do_sample: bool,
+        temperature: float,
+        batch_size: int,
+        on_progress: Optional[callable],
+        total: int,
+        results: List[Tuple[int, float, str] | None],
+        state: Dict[str, int],
+    ) -> None:
+        """
+        批量生成与解析，按输入长度截取新增tokens并回填结果。
+        """
+        if not texts:
+            return
+        for start in range(0, len(texts), batch_size):
+            end = start + batch_size
+            chunk_texts = texts[start:end]
+            chunk_indices = indices[start:end]
+            chunk_qids = qids[start:end]
+            chunk_max_scores = max_scores[start:end]
+
+            try:
+                inputs = self.tokenizer(
+                    chunk_texts,
+                    padding=True,
+                    truncation=True,
+                    max_length=self.input_max_length,
+                    return_tensors="pt",
+                )
+                inputs = {k: v.to(self.model.device) for k, v in inputs.items()}
+
+                gen_kwargs: Dict[str, Any] = {
+                    "max_new_tokens": self.max_new_tokens,
+                    "do_sample": do_sample,
+                }
+                if do_sample:
+                    gen_kwargs.update({
+                        "temperature": float(temperature),
+                        "top_p": self.top_p,
+                        "top_k": self.top_k,
+                        "repetition_penalty": self.repetition_penalty,
+                        "pad_token_id": self.tokenizer.eos_token_id,
+                        "eos_token_id": self.tokenizer.eos_token_id,
+                    })
+
+                with torch.no_grad():
+                    try:
+                        output_ids = self.model.generate(
+                            **inputs,
+                            **gen_kwargs,
+                            min_p=self.min_p if do_sample else None,
+                            pad_token_id=self.tokenizer.eos_token_id,
+                            eos_token_id=self.tokenizer.eos_token_id,
+                        )
+                    except TypeError:
+                        output_ids = self.model.generate(
+                            **inputs,
+                            **gen_kwargs,
+                            pad_token_id=self.tokenizer.eos_token_id,
+                            eos_token_id=self.tokenizer.eos_token_id,
+                        )
+
+                generated_ids = []
+                attn = inputs.get("attention_mask")
+                for i in range(output_ids.shape[0]):
+                    if attn is not None:
+                        input_len = int(attn[i].sum().item())
+                    else:
+                        input_len = inputs["input_ids"][i].shape[0]
+                    gen_ids = output_ids[i][input_len:]
+                    generated_ids.append(gen_ids)
+
+                output_texts = self.tokenizer.batch_decode(
+                    generated_ids,
+                    skip_special_tokens=True,
+                    clean_up_tokenization_spaces=True,
+                )
+                output_texts = [self._strip_echo(out_text, chunk_texts[j]) for j, out_text in enumerate(output_texts)]
+
+                for j, out_text in enumerate(output_texts):
+                    qid = chunk_qids[j]
+                    max_s = float(chunk_max_scores[j])
+                    try:
+                        score, rationale = self._parse_score_and_rationale(out_text, max_s)
+                        results[chunk_indices[j]] = (qid, score, rationale)
+                        state["success_count"] += 1
+                        truncated_rationale = rationale[:100] + "..." if len(rationale) > 100 else rationale
+                        logger.info(f"✓ 题目 {qid} 评分完成: {score}分 - {truncated_rationale}")
+                    except Exception as parse_err:
+                        results[chunk_indices[j]] = (qid, 0.0, f"解析评分结果失败: {parse_err}")
+                        state["failed_count"] += 1
+                        logger.info(f"✗ 题目 {qid} 评分失败: {parse_err}")
+
+            except Exception as batch_err:
+                for j in range(len(chunk_indices)):
+                    results[chunk_indices[j]] = (chunk_qids[j], 0.0, f"批量生成失败: {batch_err}")
+                    state["failed_count"] += 1
+
+            finally:
+                try:
+                    del inputs, output_ids, generated_ids
+                except:
+                    pass
+                torch.cuda.empty_cache()
+                gc.collect()
+                
+                state["finished"] += len(chunk_indices)
+                if on_progress:
+                    done = state["finished"]
+                    on_progress(done / total, f"已完成 {done}/{total} 题")
 
     def _grade_fill_blank(self, question: Question, student_answer: str) -> Tuple[float, str]:
         """填空题正则匹配评分（与 APIGrader 保持一致）。"""

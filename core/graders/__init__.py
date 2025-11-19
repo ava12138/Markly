@@ -107,12 +107,7 @@ def perform_grade(
     if len(questions) != len(answers):
         raise ValueError("问题列表和答案列表的长度必须一致。")
 
-    # 开始计时
-    start_time = time.time()
     total_questions = len(questions)
-    success_count = 0
-    failed_count = 0
-    
     logger.info(f"开始批量评分: 共 {total_questions} 道题，使用 {mode} 模式")
 
     try:
@@ -138,24 +133,7 @@ def perform_grade(
             )
             grade_results.append(grade_result)
             
-            # 统计成功/失败（如果评分理由包含错误信息则认为失败）
-            if "失败" in rationale or "错误" in rationale or "异常" in rationale:
-                failed_count += 1
-            else:
-                success_count += 1
-        
-        # 计算耗时并记录统计信息
-        end_time = time.time()
-        duration = end_time - start_time
-        
-        logger.info(f"批量评分完成! 总计: {total_questions} 道题, 成功: {success_count}, 失败: {failed_count}, 耗时: {duration:.2f}秒")
         return grade_results
     except Exception as e:
-        # 计算耗时
-        end_time = time.time()
-        duration = end_time - start_time
-        failed_count = total_questions
-        
-        logger.error(f"批量评分失败! 总计: {total_questions} 道题, 成功: 0, 失败: {failed_count}, 耗时: {duration:.2f}秒, 错误: {e}", exc_info=True)
         # 重新抛出异常，让上层调用者（如UI）能够捕获并处理
         raise

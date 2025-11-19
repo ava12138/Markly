@@ -523,13 +523,14 @@ async def clear_by_question_and_score(
         )
         raise HTTPException(status_code=500, detail=f"按题号+分数清理结果失败: {str(e)}")
 
-# ===== 导出质量对比数据（DBF/CSV） =====
-@router.post("/quality-comparison/{exam_id}/export", summary="导出质量对比数据（DBF/CSV）")
+# ===== 导出质量对比数据（CSV/XLSX） =====
+@router.post("/quality-comparison/{exam_id}/export", summary="导出质量对比数据（CSV/XLSX）")
 async def export_quality_comparison(
     exam_id: str,
     query: Optional[QualityComparisonQuery] = None,
-    export_format: str = Query("dbf", description="导出格式: dbf(默认) | csv"),
+    export_format: str = Query("xlsx", description="导出格式: csv | xlsx"),
     export_scope: str = Query("anomaly", description="导出范围: anomaly(默认，仅异常=3) | all | high_quality(高质量=4) | reward(奖励分=5)"),
+    include_comment: bool = Query(False, description="CSV是否包含评分理由（逐题导出，来自results.grader_comment）"),
     current_user: User = Depends(require_authenticated_user)
 ):
     """
@@ -581,6 +582,8 @@ async def export_quality_comparison(
                 header_csv = ["ksh", "mh", "ai分数", "人工分数", "分差"]
             else:  # item
                 header_csv = ["ksh", "mh", "题号", "ai分数", "人工分数", "分差"]
+                if include_comment:
+                    header_csv.append("评分理由")
 
             def map_row(row: Dict[str, Any]) -> Dict[str, Any]:
                 if comparison_type == "total":
@@ -592,7 +595,7 @@ async def export_quality_comparison(
                         "分差": row.get("分差"),
                     }
                 else:
-                    return {
+                    mapped = {
                         "ksh": row.get("ksh"),
                         "mh": row.get("mh"),
                         "题号": row.get("题号"),
@@ -600,46 +603,14 @@ async def export_quality_comparison(
                         "人工分数": row.get("人工分数"),
                         "分差": row.get("分差"),
                     }
+                    if include_comment:
+                        mapped["评分理由"] = row.get("评分理由", row.get("grader_comment", ""))
+                    return mapped
             mapped_rows = [map_row(r) for r in rows]
         else:
-            # DBF 使用 ASCII 列名（兼容 dBASE），但顺序与 CSV 保持一致
-            if comparison_type == "total":
-                columns_dbf = [
-                    ("KSH", "C", 32, 0),
-                    ("MH", "C", 32, 0),
-                    ("AI", "N", 10, 2),
-                    ("MANUAL", "N", 10, 2),
-                    ("DIFF", "N", 10, 2),
-                ]
-            else:  # item
-                columns_dbf = [
-                    ("KSH", "C", 32, 0),
-                    ("MH", "C", 32, 0),
-                    ("QID", "N", 6, 0),
-                    ("AI", "N", 10, 2),
-                    ("MANUAL", "N", 10, 2),
-                    ("DIFF", "N", 10, 2),
-                ]
-
-            def map_row(row: Dict[str, Any]) -> Dict[str, Any]:
-                if comparison_type == "total":
-                    return {
-                        "KSH": row.get("ksh"),
-                        "MH": row.get("mh"),
-                        "AI": row.get("ai分数"),
-                        "MANUAL": row.get("人工分数"),
-                        "DIFF": row.get("分差"),
-                    }
-                else:
-                    return {
-                        "KSH": row.get("ksh"),
-                        "MH": row.get("mh"),
-                        "QID": row.get("题号"),
-                        "AI": row.get("ai分数"),
-                        "MANUAL": row.get("人工分数"),
-                        "DIFF": row.get("分差"),
-                    }
-            mapped_rows = [map_row(r) for r in rows]
+            # XLSX 使用与 CSV 一致的表头与值映射
+            header_xlsx = header_csv
+            mapped_rows = mapped_rows
 
         # 生成文件名
         scope_tag = "anomaly" if (compare_flags == [3] or export_scope == "anomaly") else "all"
@@ -660,13 +631,23 @@ async def export_quality_comparison(
                 "Content-Disposition": f"attachment; filename={filename_base}.csv"
             }
             return StreamingResponse(iter([content]), media_type="text/csv; charset=utf-8", headers=headers)
-
-        # 默认 DBF 导出
-        content = _build_dbf_bytes(columns_dbf, mapped_rows, encoding="gbk")
-        headers = {
-            "Content-Disposition": f"attachment; filename={filename_base}.dbf"
-        }
-        return StreamingResponse(iter([content]), media_type="application/octet-stream", headers=headers)
+        else:
+            # XLSX 导出
+            from openpyxl import Workbook
+            import io
+            wb = Workbook()
+            ws = wb.active
+            ws.append(header_xlsx)
+            for r in mapped_rows:
+                ws.append([r.get(col, "") for col in header_xlsx])
+            buf = io.BytesIO()
+            wb.save(buf)
+            buf.seek(0)
+            content = buf.read()
+            headers = {
+                "Content-Disposition": f"attachment; filename={filename_base}.xlsx"
+            }
+            return StreamingResponse(iter([content]), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers=headers)
 
     except Exception as e:
         logger.error(f"导出质量对比数据失败: {e}", exc_info=True)
