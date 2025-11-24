@@ -56,9 +56,6 @@ async def assign_image_to_question_endpoint(request: AssignImageRequest):
                 "学生不存在或图片不存在"
             )
         img_url = str(path).replace(LOCAL_IMAGE_ROOT, "/static", 1) if path and path.exists() else None
-        img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
-        if img_url:
-            img_url = f"{img_base}{img_url}"
         return create_data_response({"url": img_url})
     except Exception as e:
         logger.error(f"为指定题目分配图片路径失败: {e}", exc_info=True)

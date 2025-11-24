@@ -855,7 +855,7 @@ def get_quality_comparison_export_rows(
                     "mh": row[2],
                     "人工分数": row[3],
                     "ai分数": row[4],
-                    "分差": row[5]
+                    "分差": row[6]
                 } for row in rows
             ]
         else:  # item
@@ -866,8 +866,8 @@ def get_quality_comparison_export_rows(
                     "题号": row[3],
                     "人工分数": row[4],
                     "ai分数": row[5],
-                    "分差": row[6],
-                    "评分理由": row[7],
+                    "分差": row[8],
+                    "评分理由": row[6],
                 } for row in rows
             ]
 
@@ -1180,6 +1180,5 @@ def _build_filter_conditions(
         return f"WHERE {' AND '.join(conditions)}", params
     else:
         return "", []
-
 
 

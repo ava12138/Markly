@@ -34,7 +34,7 @@ def signal_handler(signum, frame):
 
 # 预热 OCR Worker 并动态选择 GPU（最多4张，最少1张）
 mem_threshold = int(os.getenv("GPU_MEMORY_THRESHOLD_MB", "5096"))
-max_gpus = int(os.getenv("GRADE_MAX_GPUS", "4"))
+max_gpus = int(os.getenv("GRADE_MAX_GPUS", "1"))
 min_gpus = int(os.getenv("GRADE_MIN_GPUS", "1"))
 gpu_list = get_free_gpus(memory_threshold_mb=mem_threshold, max_gpus=max_gpus, min_gpus=min_gpus)
 if gpu_list:

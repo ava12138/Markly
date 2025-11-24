@@ -4,11 +4,21 @@ __pycache__/
 *$py.class
 
 scores_Z13GS2.csv
-
+xm_backup.tar.gz
+fill_blank_recall.txt
+fill_blank_recall_report.txt
+fill_blank_recall_report_consistent.txt
+fill_blank_recall_report_details.txt
 # C extensions
 *.so
 database.md
+logs/
+nginx/
+scripts/eval_fill_blank_recall.py
+scripts/export_softcopy_code.py
+scripts/README-nginx-8089.txt
 ocr_test_dataset/
+.VSCodeCounter/
 .trae/
 .specstory/
 data/

@@ -40,12 +40,16 @@ def find_free_port(start_port=8501, max_ports=50):
     return None
 
 def run_app():
-    """启动应用"""
     print("\n 启动成人高考智慧阅卷系统...")
 
-    # 动态选择端口
-    print(" 正在为您寻找可用端口...")
-    port = find_free_port()
+    # 优先使用环境变量 FRONT_PORT，其次动态选择端口
+    env_port = os.getenv("FRONT_PORT")
+    if env_port and str(env_port).isdigit():
+        port = int(env_port)
+        print(f"✅ 将使用端口 {port}。")
+    else:
+        print(" 正在为您寻找可用端口...")
+        port = find_free_port()
     if port is None:
         print(" 启动失败：未找到可用端口。")
         return

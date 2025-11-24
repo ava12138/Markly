@@ -543,7 +543,16 @@ class GradingUIComponents(BaseUIComponents):
                 
             if original_image_url:
                 try:
-                    st.image(original_image_url, use_container_width=True, caption="原图片（填空题裁切前）")
+                    import os
+                    base = os.getenv("FASTAPI_BASE", "http://127.0.0.1:8088")
+                    if original_image_url.startswith("http"):
+                        url = original_image_url
+                        st.image(url, use_container_width=True, caption="原图片（填空题裁切前）")
+                    elif original_image_url.startswith("/"):
+                        st.html(f"<img src=\"{original_image_url}\" style=\"width:100%;height:auto;\" alt=\"原图片（填空题裁切前）\">")
+                    else:
+                        url = f"{base.rstrip('/')}/{original_image_url.lstrip('/')}"
+                        st.image(url, use_container_width=True, caption="原图片（填空题裁切前）")
                 except Exception as e:
                     st.error(f"加载原图片失败: {e}")
             else:
@@ -556,7 +565,16 @@ class GradingUIComponents(BaseUIComponents):
         
         # 优先使用传入的 image_url (新模式)
         if image_url:
-            st.image(image_url, use_container_width=True)
+            import os
+            base = os.getenv("FASTAPI_BASE", "http://127.0.0.1:8088")
+            if image_url.startswith("http"):
+                url = image_url
+                st.image(url, use_container_width=True)
+            elif image_url.startswith("/"):
+                st.html(f"<img src=\"{image_url}\" style=\"width:100%;height:auto;\" alt=\"答题卡图片\">")
+            else:
+                url = f"{base.rstrip('/')}/{image_url.lstrip('/')}"
+                st.image(url, use_container_width=True)
             return
 
         # --- 回退到旧模式的逻辑 ---
@@ -572,7 +590,16 @@ class GradingUIComponents(BaseUIComponents):
                     question_id=question.id
                 )
                 st.session_state[f"current_image_url_{student['id']}_{question.id}"] = image_url
-                st.image(image_url, use_container_width=True)   
+                import os
+                base = os.getenv("FASTAPI_BASE", "http://127.0.0.1:8088")
+                if image_url.startswith("http"):
+                    url = image_url
+                    st.image(url, use_container_width=True)
+                elif image_url.startswith("/"):
+                    st.html(f"<img src=\"{image_url}\" style=\"width:100%;height:auto;\" alt=\"答题卡图片\">")
+                else:
+                    url = f"{base.rstrip('/')}/{image_url.lstrip('/')}"
+                    st.image(url, use_container_width=True)   
             except Exception as e:
                 st.error(f"加载图片失败: {e}")
                 return
@@ -694,17 +721,18 @@ class GradingUIComponents(BaseUIComponents):
         """
         if not comment:
             return False
+        import re
         text = str(comment)
-        keywords = [
-            "采用了不同的方法",
-            "不同的方法",
-            "表达形式略有不同",
-            "数学上是等价",
-            "数学等价",
-            "等价的",
-            "思路不同但等价",
+        patterns = [
+            r"(采用|使用|运用).{0,10}不同.{0,10}方法",
+            r"(表达|形式).{0,6}(略)?有不同",
+            r"数学(上)?(.{0,6})?(等价|一致)",
+            r"(思路|解法).{0,8}不同.{0,8}(等价|一致)",
+            r"等价的",
+            r"\bequivalent\b",
+            r"different approach.*equivalent",
         ]
-        return any(k in text for k in keywords)
+        return any(re.search(p, text, re.IGNORECASE) for p in patterns)
 
     @staticmethod
     def _display_grading_result(
@@ -742,9 +770,12 @@ class GradingUIComponents(BaseUIComponents):
                 st.metric("人工评分", f"{manual_score or 0} / {question.score}")
             with col3:
                 is_innovative = (
-                    float(ai_score or 0) == 15.0 and float(manual_score or 0) == 15.0 and
-                    GradingUIComponents._is_innovative_by_comment(comment)
-                )
+                    (
+                        float(ai_score or 0) == 15.0 and float(manual_score or 0) == 15.0
+                    ) or (
+                        float(ai_score or 0) == 15.0 and float(manual_score or 0) == 14.0
+                    )
+                ) and GradingUIComponents._is_innovative_by_comment(comment)
                 if is_innovative:
                     st.html('<div style="height: 10px;"></div>')
                     st.html(

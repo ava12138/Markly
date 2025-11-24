@@ -107,13 +107,8 @@ async def ocr_recognize_by_ids(exam_id: str, student_id: int, question_id: int):
             "OCR识别结果为空"
         )
         
-    # 构建图片URL
-    # 将物理路径替换为URL挂载路径
+    # 构建图片相对URL（同源加载）
     image_url = str(image_path).replace(LOCAL_IMAGE_ROOT, "/static", 1)
-    # 补全主机前缀，确保前端以完整URL加载图片
-    img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
-    if image_url and image_url.startswith("/static"):
-        image_url = f"{img_base}{image_url}"
     
     elapsed_time = time.time() - start_time
     logger.info(f"ID识别OCR完成，耗时: {elapsed_time:.2f}秒. 图片URL: {image_url}")

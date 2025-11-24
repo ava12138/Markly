@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from fastapi import APIRouter, HTTPException, Depends, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, Response
 from typing import Optional, Dict, Any
 
 from db import (
@@ -577,15 +577,14 @@ async def export_quality_comparison(
 
         # 根据 comparison_type 和导出格式决定列与映射
         if export_format.lower() == "csv":
-            # CSV 使用中文列名与指定顺序
             if comparison_type == "total":
                 header_csv = ["ksh", "mh", "ai分数", "人工分数", "分差"]
-            else:  # item
+            else:
                 header_csv = ["ksh", "mh", "题号", "ai分数", "人工分数", "分差"]
                 if include_comment:
                     header_csv.append("评分理由")
 
-            def map_row(row: Dict[str, Any]) -> Dict[str, Any]:
+            def map_row_csv(row: Dict[str, Any]) -> Dict[str, Any]:
                 if comparison_type == "total":
                     return {
                         "ksh": row.get("ksh"),
@@ -606,14 +605,44 @@ async def export_quality_comparison(
                     if include_comment:
                         mapped["评分理由"] = row.get("评分理由", row.get("grader_comment", ""))
                     return mapped
-            mapped_rows = [map_row(r) for r in rows]
+            mapped_rows = [map_row_csv(r) for r in rows]
         else:
-            # XLSX 使用与 CSV 一致的表头与值映射
-            header_xlsx = header_csv
-            mapped_rows = mapped_rows
+            if comparison_type == "total":
+                header_xlsx = ["ksh", "mh", "ai分数", "人工分数", "分差"]
+            else:
+                header_xlsx = ["ksh", "mh", "题号", "ai分数", "人工分数", "分差"]
+                if include_comment:
+                    header_xlsx.append("评分理由")
+
+            def map_row_xlsx(row: Dict[str, Any]) -> Dict[str, Any]:
+                if comparison_type == "total":
+                    return {
+                        "ksh": row.get("ksh"),
+                        "mh": row.get("mh"),
+                        "ai分数": row.get("ai分数"),
+                        "人工分数": row.get("人工分数"),
+                        "分差": row.get("分差"),
+                    }
+                else:
+                    mapped = {
+                        "ksh": row.get("ksh"),
+                        "mh": row.get("mh"),
+                        "题号": row.get("题号"),
+                        "ai分数": row.get("ai分数"),
+                        "人工分数": row.get("人工分数"),
+                        "分差": row.get("分差"),
+                    }
+                    if include_comment:
+                        mapped["评分理由"] = row.get("评分理由", row.get("grader_comment", ""))
+                    return mapped
+            mapped_rows = [map_row_xlsx(r) for r in rows]
 
         # 生成文件名
-        scope_tag = "anomaly" if (compare_flags == [3] or export_scope == "anomaly") else "all"
+        scope_tag = (
+            "anomaly" if (compare_flags == [3] or export_scope == "anomaly")
+            else ("high_quality" if (compare_flags == [4] or export_scope == "high_quality")
+                  else ("reward" if (compare_flags == [5] or export_scope == "reward") else "all"))
+        )
         filename_base = f"quality_comparison_{exam_id}_{comparison_type}_{scope_tag}"
 
         if export_format.lower() == "csv":
@@ -630,24 +659,41 @@ async def export_quality_comparison(
             headers = {
                 "Content-Disposition": f"attachment; filename={filename_base}.csv"
             }
-            return StreamingResponse(iter([content]), media_type="text/csv; charset=utf-8", headers=headers)
+            return Response(content=content, media_type="text/csv; charset=utf-8", headers=headers)
         else:
             # XLSX 导出
-            from openpyxl import Workbook
             import io
-            wb = Workbook()
-            ws = wb.active
+            try:
+                from openpyxl import Workbook
+            except ImportError as ie:
+                logger.error(f"openpyxl 未安装，无法导出XLSX: {ie}")
+                raise HTTPException(status_code=500, detail="服务器缺少openpyxl库，无法导出XLSX")
+
+            wb = Workbook(write_only=True)
+            ws = wb.create_sheet()
             ws.append(header_xlsx)
+
+            def _sanitize_cell(v: Any):
+                import re
+                if v is None:
+                    return ""
+                if isinstance(v, (int, float, bool)):
+                    return v
+                s = str(v)
+                # 移除 openpyxl 不允许的控制字符
+                s = re.sub(r"[\x00-\x08\x0B-\x0C\x0E-\x1F]", "", s)
+                return s
+
             for r in mapped_rows:
-                ws.append([r.get(col, "") for col in header_xlsx])
+                row_values = [_sanitize_cell(r.get(col, "")) for col in header_xlsx]
+                ws.append(row_values)
             buf = io.BytesIO()
             wb.save(buf)
-            buf.seek(0)
-            content = buf.read()
+            content = buf.getvalue()
             headers = {
                 "Content-Disposition": f"attachment; filename={filename_base}.xlsx"
             }
-            return StreamingResponse(iter([content]), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers=headers)
+            return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers=headers)
 
     except Exception as e:
         logger.error(f"导出质量对比数据失败: {e}", exc_info=True)
@@ -745,4 +791,3 @@ def _build_dbf_bytes(columns: list, rows: list, encoding: str = "gbk") -> bytes:
     # 文件结束标记
     buf.write(b"\x1A")
     return buf.getvalue()
-

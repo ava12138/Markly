@@ -105,15 +105,13 @@ async def get_results_by_question_endpoint(
         )
     # 4. 为当前页的数据添加 image_url
     answer_results = []
-    img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
     for item in results:
         student_id = item.get("student_id")
         image_path = image_path_map.get(student_id)  # 从map中高效获取
 
         image_url = None
         if image_path and image_path.exists():
-            relative_path = str(image_path).replace(LOCAL_IMAGE_ROOT, "/static", 1)
-            image_url = f"{img_base}{relative_path}"
+            image_url = str(image_path).replace(LOCAL_IMAGE_ROOT, "/static", 1)
 
         answer_results.append(
             StudentAnswerResult(
@@ -167,10 +165,7 @@ async def get_results_by_student_endpoint(exam_id: str, student_id: int):
                 item["image_url"] = str(image_path).replace(LOCAL_IMAGE_ROOT, "/static", 1)
             else:
                 item["image_url"] = None
-            # 为图片URL添加基础URL
-            img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
-            if item["image_url"]:
-                item["image_url"] = f"{img_base}{item['image_url']}"
+            # 返回相对路径，前端同源加载
 
     student_results = StudentResultsResponse(
         exam_id=exam_id,
@@ -206,9 +201,6 @@ async def get_single_result_by_ids(exam_id: str, student_id: int, question_id: i
         updated_at=result.get("updated_at"),
         image_url=str(image_path).replace(LOCAL_IMAGE_ROOT, "/static", 1) if image_path and image_path.exists() else None
     )
-    img_base = os.getenv("FASTAPI_BASE", "http://localhost:8088")
-    if single_result.image_url:
-        single_result.image_url = f"{img_base}{single_result.image_url}"
     return create_data_response(single_result)
 
 
@@ -450,4 +442,3 @@ async def get_results_by_comparison(
     except Exception as e:
         logger.error(f"获取质检对比学生信息失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"获取质检对比学生信息失败: {str(e)}")
-
