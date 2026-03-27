@@ -1,425 +1,592 @@
 """
-统一任务管理器
-支持OCR、评分等多种任务类型的进度管理
+统一任务管理器（基于Redis + SQLite持久化）
+职责：
+1. 队列管理（发布/消费）- 基于Redis List
+2. 任务状态管理 - 基于Redis Hash + SQLite持久化
+3. 进度追踪 - 基于Redis Hash
+4. 心跳机制 - Worker定期更新，用于僵尸任务检测
+5. 僵尸任务恢复 - Monitor定期检查，重置过期任务
+
+状态流转：
+PENDING → DEQUEUED → RUNNING → COMPLETED / FAILED
+
+环境变量：
+- REDIS_URL: Redis连接地址，默认 redis://localhost:6379/0
+- TASK_STALE_MINUTES: 僵尸任务判定分钟数，默认10分钟
+- TASK_CHECK_INTERVAL: 僵尸检测间隔（秒），默认60秒
 """
 from __future__ import annotations
 
-import time
-import threading
-import uuid
-from typing import Dict, Any, Optional, List
-from dataclasses import dataclass, asdict
-from enum import Enum
-
+import json
 import logging
+import os
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+try:
+    import redis
+except ImportError:
+    redis = None
+
+from db import (
+    create_task_record,
+    update_task_progress as _db_update_progress,
+    set_task_failed as _db_set_failed,
+    cancel_task_record as _db_cancel,
+    get_task_record as _db_get_task,
+    update_task_priority as _db_update_priority,
+    list_tasks as _db_list_tasks,
+    claim_task as _db_claim_task,
+    update_heartbeat as _db_update_heartbeat,
+    complete_task as _db_complete_task,
+    get_stale_tasks as _db_get_stale_tasks,
+    reset_task_to_pending as _db_reset_task,
+    get_task_payload as _db_get_payload,
+)
 
 logger = logging.getLogger(__name__)
 
-# ==================== 数据模型 ====================
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+STALE_MINUTES = int(os.getenv("TASK_STALE_MINUTES", "10"))
+CHECK_INTERVAL = int(os.getenv("TASK_CHECK_INTERVAL", "60"))
 
-class TaskStatus(Enum):
-    """任务状态枚举"""
+
+def _get_redis_client() -> "redis.Redis":
+    """获取Redis客户端实例（线程安全单例）"""
+    if redis is None:
+        raise RuntimeError("未安装redis库，请运行: pip install redis")
+    return redis.Redis.from_url(REDIS_URL, decode_responses=True)
+
+
+class TaskStatus:
+    """任务状态常量"""
     PENDING = "pending"
+    DEQUEUED = "dequeued"
     RUNNING = "running"
-    PAUSED = "paused"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
 
-class TaskType(Enum):
-    """任务类型枚举"""
+
+class TaskType:
+    """任务类型常量"""
     OCR_BATCH = "ocr_batch"
     GRADE_BATCH = "grade_batch"
     OCR_SINGLE = "ocr_single"
     GRADE_SINGLE = "grade_single"
 
-@dataclass
-class TaskProgress:
-    """任务进度数据类"""
-    task_id: str
-    task_type: str
-    status: TaskStatus
-    total_items: int
-    completed_items: int
-    success_count: int
-    failed_count: int
-    start_time: float
-    end_time: Optional[float] = None
-    error_message: Optional[str] = None
-    user_id: Optional[int] = None
-    exam_id: Optional[str] = None
-    parameters: Optional[Dict[str, Any]] = None
-    priority: Optional[int] = None
-    callback_url: Optional[str] = None
-    
-    @property
-    def percentage(self) -> float:
-        """计算完成百分比"""
-        if self.total_items == 0:
-            return 0.0
-        return (self.completed_items / self.total_items) * 100
-    
-    @property
-    def elapsed_time(self) -> float:
-        """计算已用时间（秒）"""
-        end_time = self.end_time or time.time()
-        return end_time - self.start_time
-    
-    @property
-    def estimated_remaining_time(self) -> float:
-        """估算剩余时间（秒）"""
-        if self.completed_items == 0:
-            return 0.0
-        elapsed = self.elapsed_time
-        rate = self.completed_items / elapsed
-        remaining_items = self.total_items - self.completed_items
-        return remaining_items / rate if rate > 0 else 0.0
 
-# ==================== 任务管理器 ====================
+class RedisTaskManager:
+    """
+    基于Redis的统一任务管理器。
 
-class TaskManager:
-    """统一任务管理器"""
-    
+    职责分离：
+    - Redis: 高性能队列 + 实时进度缓存
+    - SQLite: 任务持久化 + 历史记录 + 崩溃恢复
+
+    核心流程：
+    1. create_task() -> 写入SQLite + Redis队列
+    2. dequeue_task() -> 从Redis队列取出 + 更新SQLite状态
+    3. Worker处理中 -> 定期 heartbeat() 更新心跳
+    4. finish_task() -> 更新SQLite + 清除Redis缓存
+    5. check_zombie_tasks() -> 定期检测 + 重置僵尸任务
+    """
+
+    _instance: Optional["RedisTaskManager"] = None
+    _lock = threading.Lock()
+
+    def __new__(cls) -> "RedisTaskManager":
+        if cls._instance is None:
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+                    cls._instance._initialized = False
+        return cls._instance
+
     def __init__(self):
-        self._lock = threading.Lock()
-        self._tasks: Dict[str, TaskProgress] = {}
-        self._cleanup_interval = 3600  # 1小时清理一次
-        self._last_cleanup = time.time()
-        self._max_tasks = 1000  # 最大任务数量限制
-    
+        if self._initialized:
+            return
+        self._initialized = True
+
+        self._redis: Optional["redis.Redis"] = None
+        self._monitor_thread: Optional[threading.Thread] = None
+        self._stop_monitor = threading.Event()
+
+        self._key_prefix = "task"
+        self._queue_prefix = "queue"
+
+        logger.info(f"RedisTaskManager 初始化完成，REDIS_URL={REDIS_URL}")
+
+    @property
+    def redis(self) -> "redis.Redis":
+        """懒加载Redis连接"""
+        if self._redis is None:
+            self._redis = _get_redis_client()
+        return self._redis
+
+    def _queue_key(self, task_type: str, priority: int = 2) -> str:
+        """生成队列键名"""
+        return f"{self._queue_prefix}:{task_type}:{priority}"
+
+    def _status_key(self, task_id: str) -> str:
+        """生成任务状态缓存键名"""
+        return f"{self._key_prefix}:status:{task_id}"
+
     def create_task(
-        self, 
+        self,
         task_type: str,
         total_items: int = 0,
         user_id: Optional[int] = None,
         exam_id: Optional[str] = None,
         parameters: Optional[Dict[str, Any]] = None,
         priority: int = 2,
-        callback_url: Optional[str] = None
+        callback_url: Optional[str] = None,
     ) -> str:
         """
-        创建新任务
-        
+        创建新任务。
+
+        流程：
+        1. 生成task_id
+        2. 写入SQLite持久化
+        3. 推送到Redis队列
+
         Args:
             task_type: 任务类型
             total_items: 总项目数
             user_id: 用户ID
             exam_id: 考试ID
-            parameters: 额外参数
-            
+            parameters: 任务参数
+            priority: 优先级（1高, 2中, 3低）
+            callback_url: 回调地址
+
         Returns:
             任务ID
         """
-        # 清理旧任务
-        self.cleanup_old_tasks()
-        
-        # 检查任务数量限制
-        if len(self._tasks) >= self._max_tasks:
-            # 强制清理一些旧任务
-            self._force_cleanup()
-        
         task_id = f"{task_type}_{uuid.uuid4().hex[:8]}"
-        
-        with self._lock:
-            self._tasks[task_id] = TaskProgress(
-                task_id=task_id,
-                task_type=task_type,
-                status=TaskStatus.PENDING,
-                total_items=total_items,
-                completed_items=0,
-                success_count=0,
-                failed_count=0,
-                start_time=time.time(),
-                user_id=user_id,
-                exam_id=exam_id,
-                parameters=parameters,
-                priority=priority,
-                callback_url=callback_url
-            )
-        
-        logger.info(f"创建任务: {task_id}, 类型: {task_type}, 总项目: {total_items}")
+
+        params = parameters or {}
+        params["_created_at"] = time.time()
+
+        create_task_record(
+            task_id=task_id,
+            task_type=task_type,
+            status=TaskStatus.PENDING,
+            total_items=total_items,
+            user_id=user_id,
+            exam_id=exam_id,
+            parameters=params,
+            priority=priority,
+            callback_url=callback_url,
+        )
+
+        payload = {
+            "task_id": task_id,
+            "task_type": task_type,
+            "exam_id": exam_id,
+            "user_id": user_id,
+            "parameters": params,
+        }
+
+        queue_key = self._queue_key(task_type, priority)
+        self.redis.rpush(queue_key, json.dumps(payload))
+
+        self._cache_status(
+            task_id,
+            {
+                "status": TaskStatus.PENDING,
+                "total_items": total_items,
+                "completed_items": 0,
+                "success_count": 0,
+                "failed_count": 0,
+            },
+        )
+
+        logger.info(
+            f"创建任务: {task_id}, 类型={task_type}, 总项目={total_items}, 优先级={priority}"
+        )
         return task_id
-    
-    def start_task(self, task_id: str, total_items: Optional[int] = None) -> None:
-        """开始任务"""
-        with self._lock:
-            if task_id in self._tasks:
-                task = self._tasks[task_id]
-                task.status = TaskStatus.RUNNING
-                if total_items is not None:
-                    task.total_items = total_items
-                logger.info(f"开始任务: {task_id}")
-    
+
+    def dequeue_task(
+        self,
+        task_types: Optional[List[str]] = None,
+        priorities: Optional[List[int]] = None,
+        timeout: int = 2,
+        worker_id: Optional[str] = None,
+    ) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+        """
+        从队列中取出任务（阻塞式）。
+
+        流程：
+        1. 从Redis队列弹出任务
+        2. 写入SQLite（认领任务 + 设置running状态）
+        3. 更新Redis状态缓存
+
+        Args:
+            task_types: 任务类型列表
+            priorities: 优先级列表
+            timeout: 阻塞等待秒数
+            worker_id: Worker标识（用于僵尸检测）
+
+        Returns:
+            (task_id, payload) 或 (None, None)
+        """
+        if task_types is None:
+            task_types = [TaskType.OCR_BATCH, TaskType.GRADE_BATCH]
+        if priorities is None:
+            priorities = [1, 2, 3]
+
+        if worker_id is None:
+            worker_id = f"worker_{uuid.uuid4().hex[:6]}"
+
+        keys = []
+        for p in priorities:
+            for t in task_types:
+                keys.append(self._queue_key(t, p))
+
+        result = self.redis.blpop(keys, timeout=timeout)
+        if not result:
+            return None, None
+
+        queue_key, raw = result
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            payload = {"raw": raw}
+
+        task_id = payload.get("task_id")
+        if not task_id:
+            logger.error(f"dequeue_task 失败: payload缺少task_id, raw={raw}")
+            return None, None
+
+        success = _db_claim_task(task_id, worker_id)
+        if not success:
+            logger.warning(f"任务 {task_id} 已被其他Worker认领，跳过")
+            return self.dequeue_task(task_types, priorities, timeout, worker_id)
+
+        self._cache_status(
+            task_id,
+            {
+                "status": TaskStatus.RUNNING,
+                "worker_id": worker_id,
+                "started_at": time.time(),
+            },
+        )
+
+        logger.info(f"Worker {worker_id} 认领任务 {task_id}")
+        return task_id, payload
+
+    def heartbeat(self, task_id: str) -> None:
+        """
+        Worker定期更新心跳（每5-10秒调用一次）。
+
+        流程：
+        1. 更新SQLite heartbeat_at
+        2. 更新Redis缓存
+
+        Args:
+            task_id: 任务ID
+        """
+        _db_update_heartbeat(task_id)
+
+        self.redis.hset(self._status_key(task_id), "heartbeat_at", time.time())
+
     def update_progress(
-        self, 
-        task_id: str, 
-        completed: int = 1, 
-        success: int = 0, 
-        failed: int = 0
+        self,
+        task_id: str,
+        completed: int = 1,
+        success: int = 0,
+        failed: int = 0,
     ) -> None:
-        """更新任务进度"""
-        with self._lock:
-            if task_id in self._tasks:
-                task = self._tasks[task_id]
-                task.completed_items += completed
-                task.success_count += success
-                task.failed_count += failed
-                
-                # 检查是否完成
-                if task.completed_items >= task.total_items:
-                    task.status = TaskStatus.COMPLETED
-                    task.end_time = time.time()
-                    logger.debug(f"任务完成: {task_id}, 成功: {task.success_count}, 失败: {task.failed_count}")
-    
-    def mark_task_failed(self, task_id: str, error_message: str) -> None:
-        """标记任务失败"""
-        with self._lock:
-            if task_id in self._tasks:
-                task = self._tasks[task_id]
-                task.status = TaskStatus.FAILED
-                task.error_message = error_message
-                task.end_time = time.time()
-                logger.error(f"任务失败: {task_id}, 错误: {error_message}")
-    
-    def cancel_task(self, task_id: str) -> None:
-        """取消任务"""
-        with self._lock:
-            if task_id in self._tasks:
-                task = self._tasks[task_id]
-                task.status = TaskStatus.CANCELLED
-                task.end_time = time.time()
-                logger.info(f"任务取消: {task_id}")
-    
-    def is_cancelled(self, task_id: str) -> bool:
-        """检查任务是否被取消"""
-        with self._lock:
-            if task_id in self._tasks:
-                return self._tasks[task_id].status == TaskStatus.CANCELLED
-            return False
-    
-    def pause_task(self, task_id: str) -> None:
-        """暂停任务"""
-        with self._lock:
-            if task_id in self._tasks:
-                task = self._tasks[task_id]
-                if task.status == TaskStatus.RUNNING:
-                    task.status = TaskStatus.PAUSED
-                    logger.info(f"任务暂停: {task_id}")
-    
-    def resume_task(self, task_id: str) -> None:
-        """恢复任务"""
-        with self._lock:
-            if task_id in self._tasks:
-                task = self._tasks[task_id]
-                if task.status == TaskStatus.PAUSED:
-                    task.status = TaskStatus.RUNNING
-                    logger.info(f"任务恢复: {task_id}")
-    
-    def is_paused(self, task_id: str) -> bool:
-        """检查任务是否被暂停"""
-        with self._lock:
-            if task_id in self._tasks:
-                return self._tasks[task_id].status == TaskStatus.PAUSED
-            return False
-    
+        """
+        更新任务进度。
+
+        Args:
+            task_id: 任务ID
+            completed: 本次完成数量
+            success: 本次成功数量
+            failed: 本次失败数量
+        """
+        _db_update_progress(task_id, completed=completed, success=success, failed=failed)
+
+        status_key = self._status_key(task_id)
+        if self.redis.exists(status_key):
+            pipe = self.redis.pipeline()
+            pipe.hincrby(status_key, "completed_items", completed)
+            pipe.hincrby(status_key, "success_count", success)
+            pipe.hincrby(status_key, "failed_count", failed)
+
+            total = int(self.redis.hget(status_key, "total_items") or 0)
+            completed_items = int(self.redis.hget(status_key, "completed_items") or 0)
+            if total > 0 and completed_items >= total:
+                pipe.hset(status_key, "status", TaskStatus.COMPLETED)
+                pipe.hset(status_key, "completed_at", time.time())
+
+            pipe.execute()
+
+    def finish_task(
+        self,
+        task_id: str,
+        error_message: Optional[str] = None,
+        success: bool = True,
+    ) -> None:
+        """
+        标记任务完成（或失败）。
+
+        流程：
+        1. 更新SQLite状态
+        2. 清除Redis缓存
+
+        Args:
+            task_id: 任务ID
+            error_message: 错误信息（如失败）
+            success: 是否成功
+        """
+        if success:
+            _db_complete_task(task_id)
+        else:
+            _db_set_failed(task_id, error_message or "unknown error")
+
+        status_key = self._status_key(task_id)
+        self.redis.hset(
+            status_key,
+            {
+                "status": TaskStatus.COMPLETED if success else TaskStatus.FAILED,
+                "completed_at": time.time(),
+                "error_message": error_message or "",
+            },
+        )
+
+        self.redis.delete(status_key)
+
+        logger.info(f"任务 {task_id} 已结束: {'成功' if success else '失败'}")
+
     def get_progress(self, task_id: str) -> Optional[Dict[str, Any]]:
-        """获取任务进度"""
-        with self._lock:
-            if task_id not in self._tasks:
-                return None
-            
-            task = self._tasks[task_id]
-            result = asdict(task)
-            result['status'] = task.status.value
-            result['percentage'] = task.percentage
-            result['elapsed_time'] = task.elapsed_time
-            result['estimated_remaining_time'] = task.estimated_remaining_time
-            
-            return result
-    
-    def get_all_tasks(self) -> Dict[str, Dict[str, Any]]:
-        """获取所有任务信息"""
-        with self._lock:
-            result = {}
-            for task_id, task in self._tasks.items():
-                task_info = asdict(task)
-                task_info['status'] = task.status.value
-                task_info['percentage'] = task.percentage
-                task_info['elapsed_time'] = task.elapsed_time
-                task_info['estimated_remaining_time'] = task.estimated_remaining_time
-                result[task_id] = task_info
-            return result
-    
-    def get_tasks_by_type(self, task_type: str) -> List[Dict[str, Any]]:
-        """根据类型获取任务列表"""
-        with self._lock:
-            result = []
-            for task_id, task in self._tasks.items():
-                if task.task_type == task_type:
-                    task_info = asdict(task)
-                    task_info['status'] = task.status.value
-                    task_info['percentage'] = task.percentage
-                    task_info['elapsed_time'] = task.elapsed_time
-                    task_info['estimated_remaining_time'] = task.estimated_remaining_time
-                    result.append(task_info)
-            return result
-    
-    def get_tasks_by_user(self, user_id: int) -> List[Dict[str, Any]]:
-        """根据用户ID获取任务列表"""
-        with self._lock:
-            result = []
-            for task_id, task in self._tasks.items():
-                if task.user_id == user_id:
-                    task_info = asdict(task)
-                    task_info['status'] = task.status.value
-                    task_info['percentage'] = task.percentage
-                    task_info['elapsed_time'] = task.elapsed_time
-                    task_info['estimated_remaining_time'] = task.estimated_remaining_time
-                    result.append(task_info)
-            return result
-    
-    def cleanup_old_tasks(self) -> None:
-        """清理旧任务"""
-        current_time = time.time()
-        if current_time - self._last_cleanup > self._cleanup_interval:
-            with self._lock:
-                # 保留最近2小时的任务
-                cutoff_time = current_time - 7200
-                old_tasks = [
-                    task_id for task_id, task in self._tasks.items()
-                    if task.end_time and task.end_time < cutoff_time
-                ]
-                for task_id in old_tasks:
-                    del self._tasks[task_id]
-                self._last_cleanup = current_time
-                if old_tasks:
-                    logger.info(f"清理了 {len(old_tasks)} 个旧任务")
-    
-    def _force_cleanup(self) -> None:
-        """强制清理任务"""
-        with self._lock:
-            # 按完成时间排序，删除最旧的任务
-            sorted_tasks = sorted(
-                self._tasks.items(),
-                key=lambda x: x[1].end_time or x[1].start_time
-            )
-            
-            # 删除前20%的任务
-            delete_count = len(sorted_tasks) // 5
-            for i in range(delete_count):
-                task_id, _ = sorted_tasks[i]
-                del self._tasks[task_id]
-            
-            logger.warning(f"强制清理了 {delete_count} 个任务")
-    
-    def get_stats(self) -> Dict[str, Any]:
-        """获取任务统计信息"""
-        with self._lock:
-            stats = {
-                "total_tasks": len(self._tasks),
-                "running_tasks": 0,
-                "completed_tasks": 0,
-                "failed_tasks": 0,
-                "cancelled_tasks": 0,
-                "task_types": {},
-                "users": {}
+        """
+        获取任务进度（优先读Redis缓存， fallback到SQLite）。
+
+        Args:
+            task_id: 任务ID
+
+        Returns:
+            进度信息dict
+        """
+        status_key = self._status_key(task_id)
+        cached = self.redis.hgetall(status_key)
+
+        if cached:
+            result = {
+                "task_id": task_id,
+                "status": cached.get("status", TaskStatus.RUNNING),
+                "total_items": int(cached.get("total_items", 0)),
+                "completed_items": int(cached.get("completed_items", 0)),
+                "success_count": int(cached.get("success_count", 0)),
+                "failed_count": int(cached.get("failed_count", 0)),
+                "worker_id": cached.get("worker_id"),
+                "error_message": cached.get("error_message"),
             }
-            
-            for task_id, task in self._tasks.items():
-                # 状态统计
-                if task.status == TaskStatus.RUNNING:
-                    stats['running_tasks'] += 1
-                elif task.status == TaskStatus.COMPLETED:
-                    stats['completed_tasks'] += 1
-                elif task.status == TaskStatus.FAILED:
-                    stats['failed_tasks'] += 1
-                elif task.status == TaskStatus.CANCELLED:
-                    stats['cancelled_tasks'] += 1
-                
-                # 类型统计
-                if task.task_type not in stats['task_types']:
-                    stats['task_types'][task.task_type] = 0
-                stats['task_types'][task.task_type] += 1
-                
-                # 用户统计
-                if task.user_id:
-                    if task.user_id not in stats['users']:
-                        stats['users'][task.user_id] = 0
-                    stats['users'][task.user_id] += 1
-            
-            return stats
 
-    def cleanup_invalid_tasks(self, max_pending_time: int = 300) -> int:
-        """
-        清理无效任务（pending状态但长时间未启动的任务）
-        
-        Args:
-            max_pending_time: 最大pending时间（秒），默认5分钟
-            
-        Returns:
-            清理的任务数量
-        """
-        current_time = time.time()
-        cleaned_count = 0
-        
-        with self._lock:
-            invalid_tasks = []
-            for task_id, task in self._tasks.items():
-                if (task.status == TaskStatus.PENDING and 
-                    current_time - task.start_time > max_pending_time):
-                    invalid_tasks.append(task_id)
-            
-            for task_id in invalid_tasks:
-                del self._tasks[task_id]
-                cleaned_count += 1
-                logger.info(f"清理无效任务: {task_id}")
-        
-        if cleaned_count > 0:
-            logger.info(f"清理了 {cleaned_count} 个无效任务")
-        
-        return cleaned_count
+            started_at = cached.get("started_at")
+            if started_at:
+                result["elapsed_time"] = time.time() - float(started_at)
 
-    def force_stop_task(self, task_id: str) -> bool:
+            return result
+
+        db_record = _db_get_task(task_id)
+        if not db_record:
+            return None
+
+        return {
+            "task_id": task_id,
+            "status": db_record.get("status", TaskStatus.PENDING),
+            "total_items": db_record.get("total_items", 0),
+            "completed_items": db_record.get("completed_items", 0),
+            "success_count": db_record.get("success_count", 0),
+            "failed_count": db_record.get("failed_count", 0),
+            "worker_id": db_record.get("worker_id"),
+            "error_message": db_record.get("error_message"),
+            "exam_id": db_record.get("exam_id"),
+            "created_at": str(db_record.get("created_at", "")),
+        }
+
+    def cancel_task(self, task_id: str) -> bool:
         """
-        强制停止任务（用于正在运行的任务）
-        
+        取消任务。
+
         Args:
             task_id: 任务ID
-            
+
         Returns:
-            是否成功停止
+            是否成功
         """
-        with self._lock:
-            if task_id in self._tasks:
-                task = self._tasks[task_id]
-                if task.status == TaskStatus.RUNNING:
-                    task.status = TaskStatus.CANCELLED
-                    task.end_time = time.time()
-                    logger.info(f"强制停止任务: {task_id}")
-                    return True
-                else:
-                    logger.warning(f"任务 {task_id} 不在运行状态，无法强制停止")
-                    return False
+        _db_cancel(task_id)
+
+        status_key = self._status_key(task_id)
+        self.redis.hset(status_key, "status", TaskStatus.CANCELLED)
+        self.redis.delete(status_key)
+
+        logger.info(f"任务 {task_id} 已取消")
+        return True
+
+    def is_cancelled(self, task_id: str) -> bool:
+        """检查任务是否已取消"""
+        progress = self.get_progress(task_id)
+        if not progress:
             return False
-    
-    def delete_task(self, task_id: str) -> bool:
-        """
-        删除任务（从任务管理器中完全移除）
-        
-        Args:
-            task_id: 任务ID
-            
-        Returns:
-            是否成功删除
-        """
-        with self._lock:
-            if task_id in self._tasks:
-                del self._tasks[task_id]
-                logger.info(f"删除任务: {task_id}")
-                return True
-            else:
-                logger.warning(f"任务 {task_id} 不存在")
-                return False
+        return progress.get("status") == TaskStatus.CANCELLED
 
-# 全局任务管理器实例
-task_manager = TaskManager()
+    def check_zombie_tasks(self, stale_minutes: Optional[int] = None) -> List[Dict[str, Any]]:
+        """
+        检测并重置僵尸任务。
+
+        僵尸任务定义：状态为running但超过stale_minutes分钟未更新心跳
+
+        流程：
+        1. 从SQLite查询所有僵尸任务
+        2. 检查已完成项（results表），判断是否可以恢复
+        3. 重置为pending状态
+        4. 重新入队
+
+        Args:
+            stale_minutes: 超时分钟数
+
+        Returns:
+            被重置的任务列表
+        """
+        if stale_minutes is None:
+            stale_minutes = STALE_MINUTES
+
+        stale_tasks = _db_get_stale_tasks(stale_minutes)
+        reset_tasks = []
+
+        for task in stale_tasks:
+            task_id = task["task_id"]
+            task_type = task["task_type"]
+            completed_items = task.get("completed_items", 0)
+
+            logger.warning(
+                f"检测到僵尸任务: {task_id}, "
+                f"类型={task_type}, "
+                f"已完成={completed_items}/{task.get('total_items', 0)}, "
+                f"原Worker={task.get('worker_id')}, "
+                f"心跳停止于={task.get('heartbeat_at')}"
+            )
+
+            exam_id = task.get("exam_id")
+            payload = _db_get_payload(task_id) or {}
+
+            _db_reset_task(task_id)
+
+            queue_key = self._queue_key(task_type, task.get("priority", 2))
+            redis_payload = {
+                "task_id": task_id,
+                "task_type": task_type,
+                "exam_id": exam_id,
+                "user_id": task.get("user_id"),
+                "parameters": payload,
+                "_resumed": True,
+                "_previous_completed": completed_items,
+            }
+            self.redis.rpush(queue_key, json.dumps(redis_payload))
+
+            logger.info(f"僵尸任务 {task_id} 已重置并重新入队")
+            reset_tasks.append(task_id)
+
+        return reset_tasks
+
+    def start_monitor(self) -> None:
+        """启动后台线程定期检测僵尸任务"""
+        if self._monitor_thread and self._monitor_thread.is_alive():
+            logger.warning("Monitor线程已在运行中")
+            return
+
+        self._stop_monitor.clear()
+        self._monitor_thread = threading.Thread(
+            target=self._monitor_loop,
+            daemon=True,
+            name="ZombieTaskMonitor",
+        )
+        self._monitor_thread.start()
+        logger.info(f"僵尸任务监控线程已启动，检测间隔={CHECK_INTERVAL}秒，超时阈值={STALE_MINUTES}分钟")
+
+    def stop_monitor(self) -> None:
+        """停止僵尸任务监控线程"""
+        if self._monitor_thread:
+            self._stop_monitor.set()
+            self._monitor_thread.join(timeout=5)
+            logger.info("僵尸任务监控线程已停止")
+
+    def _monitor_loop(self) -> None:
+        """僵尸任务检测循环（后台线程）"""
+        while not self._stop_monitor.is_set():
+            try:
+                reset_tasks = self.check_zombie_tasks()
+                if reset_tasks:
+                    logger.info(f"本次检测到 {len(reset_tasks)} 个僵尸任务并已重置")
+            except Exception as e:
+                logger.error(f"僵尸任务检测失败: {e}", exc_info=True)
+
+            self._stop_monitor.wait(CHECK_INTERVAL)
+
+    def _cache_status(self, task_id: str, data: Dict[str, Any]) -> None:
+        """更新Redis缓存"""
+        status_key = self._status_key(task_id)
+        self.redis.hset(status_key, mapping=data)
+        self.redis.expire(status_key, 86400)
+
+    def list_tasks(
+        self,
+        status: Optional[str] = None,
+        task_type: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """列出任务（从SQLite）"""
+        return _db_list_tasks(status, task_type, limit, offset)
+
+    def requeue_pending_tasks(self) -> int:
+        """
+        将所有pending状态的任务重新入队（用于Worker重启恢复）。
+
+        Returns:
+            重新入队的任务数
+        """
+        pending_tasks = _db_list_tasks(status=TaskStatus.PENDING, limit=1000)
+        count = 0
+
+        for task in pending_tasks:
+            task_id = task["task_id"]
+            task_type = task["task_type"]
+            priority = task.get("priority", 2)
+            payload = _db_get_payload(task_id) or {}
+
+            queue_key = self._queue_key(task_type, priority)
+            redis_payload = {
+                "task_id": task_id,
+                "task_type": task_type,
+                "exam_id": task.get("exam_id"),
+                "user_id": task.get("user_id"),
+                "parameters": payload,
+                "_requeued": True,
+            }
+            self.redis.rpush(queue_key, json.dumps(redis_payload))
+            count += 1
+
+        logger.info(f"已将 {count} 个pending任务重新入队")
+        return count
+
+
+task_manager = RedisTaskManager()
+
+__all__ = [
+    "task_manager",
+    "RedisTaskManager",
+    "TaskStatus",
+    "TaskType",
+]

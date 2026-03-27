@@ -712,6 +712,46 @@ def get_ungraded_results(exam_id: str, question_id: Optional[int] = None) -> Lis
     finally:
         db.close()
 
+def get_ungraded_count(exam_id: str, question_id: Optional[int] = None) -> int:
+    """
+    仅查询指定考试下未评分数据的数量。
+    
+    Args:
+        exam_id: 考试ID。
+        question_id: 可选的题目ID筛选参数
+    
+    Returns:
+        未评分记录的数量。
+    """
+    logger.debug(f"查询未评分结果数量: exam_id={exam_id}, question_id={question_id}")
+    db = _get_db()
+    try:
+        base_query = """
+            SELECT COUNT(1)
+            FROM results r
+            WHERE r.exam_id = ?
+              AND (r.score IS NULL)
+              AND (r.grader_comment IS NULL OR r.grader_comment = '')
+        """
+        
+        if question_id is not None:
+            query = base_query + " AND r.question_id = ?"
+            params = (exam_id, question_id)
+        else:
+            query = base_query
+            params = (exam_id,)
+            
+        cursor = db.conn.cursor()
+        cursor.execute(query, params)
+        row = cursor.fetchone()
+        count = row[0] if row else 0
+        return count
+    except Exception as e:
+        logger.error(f"查询未评分结果数量时出错: {e}", exc_info=True)
+        return 0
+    finally:
+        db.close()
+
 def get_manual_score_for_student_question(exam_id: str, secret_code: str, question_id: int) -> Optional[float]:
     """
     获取指定学生指定题目的人工分数

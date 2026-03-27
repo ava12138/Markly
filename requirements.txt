@@ -160,6 +160,7 @@ ray==2.47.1
 referencing==0.36.2
 regex==2024.11.6
 requests==2.32.4
+redis==5.2.1
 rich==14.0.0
 rich-toolkit==0.14.7
 rpds-py==0.25.1

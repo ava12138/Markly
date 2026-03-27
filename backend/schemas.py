@@ -74,6 +74,7 @@ class BatchGradeUngradedRequest(BaseModel):
     mode: str = "api"
     user_id: Optional[int] = None  # 操作用户ID，用于记录历史
     question_id: Optional[int] = None  # 可选的题目ID筛选参数
+    use_multi_agent: bool = False  # 是否启用多智能体深度阅卷
     priority: int = Field(2, ge=1, le=3, description="任务优先级：1高 2中 3低")
     callback_url: Optional[str] = Field(None, description="任务完成回调URL")
 
@@ -346,6 +347,7 @@ class QualityComparisonFilters(BaseModel):
     compare_flags: Optional[List[int]] = Field(None, description="对比结果标志: 0=不一致, 1=一致, 2=阈值内, 3=异常, 4=高质量, 5=奖励分")
     question_ids: Optional[List[int]] = Field(None, description="题目ID列表，仅当comparison_type为'item'时有效")
     secret_codes: Optional[List[str]] = Field(None, description="学生密号列表")
+    custom_threshold: Optional[float] = Field(None, description="自定义对比阈值")
 
 
 class QualityComparisonQuery(BaseModel):

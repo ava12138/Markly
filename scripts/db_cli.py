@@ -47,7 +47,7 @@ from db import (
     export_total_score_diff_to_txt,
 )
 from schemas import ExamPaper, Question, UserCreate
-from db.misc_repo import clear_scores_and_comments, update_question_fields, update_questions_from_json
+from db.misc_repo import clear_results_by_question_and_score, update_question_fields, update_questions_from_json
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -360,6 +360,8 @@ def cmd_clear_scores(args):
             params.append(student_id)
         cursor = db.conn.execute(sql, tuple(params))
         affected = cursor.rowcount
+        # 提交事务，确保修改生效
+        db.conn.commit()
         print(f"已清理 {affected} 条记录。")
     except Exception as e:
         logger.error(f"清理分数失败: {e}", exc_info=True)
@@ -408,7 +410,7 @@ def cmd_clear_grading_errors(args):
     try:
         db = DatabaseManager(DB_PATH)
         sql = (
-            "DELETE FROM results WHERE exam_id = ? AND question_id = ? AND grader_comment LIKE '%阅卷失败%'"
+            "UPDATE results SET score = NULL, grader_comment = NULL WHERE exam_id = ? AND question_id = ? AND (grader_comment LIKE '%阅卷失败%' OR grader_comment LIKE '%批量生成失败%')"
         )
         cursor = db.conn.execute(sql, (exam_id, question_id))
         db.conn.commit()

@@ -236,3 +236,215 @@ def list_tasks(status: Optional[str] = None, task_type: Optional[str] = None, li
         return results
     finally:
         db.close()
+
+
+def claim_task(task_id: str, worker_id: str) -> bool:
+    """
+    Worker认领任务，设置worker_id、状态为running、记录开始时间和心跳
+
+    Args:
+        task_id: 任务ID
+        worker_id: Worker标识
+
+    Returns:
+        True if claim successful, False if task already claimed by another worker
+    """
+    db = _get_db()
+    try:
+        cursor = db.conn.cursor()
+        cursor.execute(
+            """
+            UPDATE tasks
+            SET worker_id = ?, status = 'running',
+                started_at = (datetime('now', '+8 hours')),
+                heartbeat_at = (datetime('now', '+8 hours'))
+            WHERE task_id = ? AND (worker_id IS NULL OR worker_id = ? OR status != 'running')
+            """,
+            (worker_id, task_id, worker_id)
+        )
+        db.conn.commit()
+        success = cursor.rowcount > 0
+        if success:
+            logger.info(f"Worker {worker_id} 认领任务 {task_id}")
+        else:
+            logger.warning(f"任务 {task_id} 已被其他Worker认领或不存在")
+        return success
+    except Exception as e:
+        db.conn.rollback()
+        logger.error(f"认领任务失败: {e}")
+        raise
+    finally:
+        db.close()
+
+
+def update_heartbeat(task_id: str) -> None:
+    """
+    Worker定期更新心跳，表明任务仍在处理中
+
+    Args:
+        task_id: 任务ID
+    """
+    db = _get_db()
+    try:
+        cursor = db.conn.cursor()
+        cursor.execute(
+            """
+            UPDATE tasks
+            SET heartbeat_at = (datetime('now', '+8 hours'))
+            WHERE task_id = ?
+            """,
+            (task_id,)
+        )
+        db.conn.commit()
+    except Exception as e:
+        db.conn.rollback()
+        logger.error(f"更新心跳失败: {e}")
+        raise
+    finally:
+        db.close()
+
+
+def complete_task(task_id: str, error_message: Optional[str] = None) -> None:
+    """
+    标记任务完成
+
+    Args:
+        task_id: 任务ID
+        error_message: 如果失败，存储错误信息
+    """
+    db = _get_db()
+    try:
+        cursor = db.conn.cursor()
+        if error_message:
+            cursor.execute(
+                """
+                UPDATE tasks
+                SET status = 'failed',
+                    error_message = ?,
+                    completed_at = (datetime('now', '+8 hours'))
+                WHERE task_id = ?
+                """,
+                (error_message, task_id)
+            )
+        else:
+            cursor.execute(
+                """
+                UPDATE tasks
+                SET status = 'completed',
+                    completed_at = (datetime('now', '+8 hours'))
+                WHERE task_id = ?
+                """,
+                (task_id,)
+            )
+        db.conn.commit()
+        logger.info(f"任务 {task_id} 已标记为 {'failed' if error_message else 'completed'}")
+    except Exception as e:
+        db.conn.rollback()
+        logger.error(f"标记任务完成失败: {e}")
+        raise
+    finally:
+        db.close()
+
+
+def get_stale_tasks(minutes: int = 10) -> List[Dict[str, Any]]:
+    """
+    获取僵尸任务（状态为running但超过指定分钟未更新心跳）
+
+    Args:
+        minutes: 超时阈值（分钟）
+
+    Returns:
+        僵尸任务列表
+    """
+    db = _get_db()
+    try:
+        cursor = db.conn.cursor()
+        cursor.execute(
+            """
+            SELECT task_id, task_type, status, total_items, completed_items,
+                   worker_id, heartbeat_at, started_at, exam_id, parameters
+            FROM tasks
+            WHERE status = 'running'
+              AND heartbeat_at < datetime('now', '+8 hours', ?)
+            """,
+            (f"-{minutes} minutes",)
+        )
+        rows = cursor.fetchall()
+        keys = [
+            "task_id", "task_type", "status", "total_items", "completed_items",
+            "worker_id", "heartbeat_at", "started_at", "exam_id", "parameters"
+        ]
+        results: List[Dict[str, Any]] = []
+        for row in rows:
+            d = {k: v for k, v in zip(keys, row)}
+            try:
+                d["parameters"] = json.loads(d.get("parameters") or "{}")
+            except Exception:
+                pass
+            results.append(d)
+        return results
+    finally:
+        db.close()
+
+
+def reset_task_to_pending(task_id: str) -> bool:
+    """
+    将僵尸任务重置为pending状态，以便重新入队
+
+    Args:
+        task_id: 任务ID
+
+    Returns:
+        True if reset successful
+    """
+    db = _get_db()
+    try:
+        cursor = db.conn.cursor()
+        cursor.execute(
+            """
+            UPDATE tasks
+            SET status = 'pending',
+                worker_id = NULL,
+                started_at = NULL,
+                heartbeat_at = NULL,
+                error_message = 'reset due to stale (zombie) task'
+            WHERE task_id = ?
+            """,
+            (task_id,)
+        )
+        db.conn.commit()
+        success = cursor.rowcount > 0
+        if success:
+            logger.info(f"僵尸任务 {task_id} 已重置为pending")
+        return success
+    except Exception as e:
+        db.conn.rollback()
+        logger.error(f"重置僵尸任务失败: {e}")
+        raise
+    finally:
+        db.close()
+
+
+def get_task_payload(task_id: str) -> Optional[Dict[str, Any]]:
+    """
+    获取任务的完整payload参数
+
+    Args:
+        task_id: 任务ID
+
+    Returns:
+        任务的parameters字段（JSON解析后）
+    """
+    db = _get_db()
+    try:
+        cursor = db.conn.cursor()
+        cursor.execute("SELECT parameters FROM tasks WHERE task_id = ?", (task_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row[0] or "{}")
+        except Exception:
+            return {}
+    finally:
+        db.close()

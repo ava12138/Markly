@@ -372,6 +372,53 @@ def get_unrecognized_images(exam_id: str, question_id: Optional[int] = None) -> 
         db.close()
 
 
+def get_unrecognized_count(exam_id: str, question_id: Optional[int] = None) -> int:
+    """
+    仅查询指定考试下未识别图片的数量。
+    
+    Args:
+        exam_id: 考试ID
+        question_id: 可选的题目ID筛选参数
+        
+    Returns:
+        未识别图片的数量
+    """
+    logger.debug(f"查询未识别图片数量: exam_id={exam_id}, question_id={question_id}")
+    
+    db = _get_db()
+    
+    base_query = """
+        SELECT COUNT(1)
+        FROM images i
+        JOIN questions q ON i.exam_id = q.exam_id AND i.question_id = q.question_id
+        LEFT JOIN results r ON i.exam_id = r.exam_id 
+            AND i.student_id = r.student_id 
+            AND i.question_id = r.question_id
+        WHERE i.exam_id = ? 
+            AND i.img_type = 'answer'
+            AND (r.recognized_text IS NULL OR r.recognized_text = '')
+    """
+    
+    if question_id is not None:
+        query = base_query + " AND i.question_id = ?"
+        params = (exam_id, question_id)
+    else:
+        query = base_query
+        params = (exam_id,)
+        
+    try:
+        cursor = db.conn.cursor()
+        cursor.execute(query, params)
+        row = cursor.fetchone()
+        count = row[0] if row else 0
+        return count
+    except Exception as e:
+        logger.error(f"查询未识别图片数量时出错: {e}", exc_info=True)
+        return 0
+    finally:
+        db.close()
+
+
 def insert_image_record(
     exam_id: str,
     student_id: int,

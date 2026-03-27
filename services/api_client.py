@@ -462,6 +462,7 @@ class APIClient:
         mode: str = "local",
         user_id: int = None,
         question_id: int = None,
+        use_multi_agent: bool = False,
         timeout: int = None,
     ) -> Dict[str, Any]:
         """
@@ -474,6 +475,7 @@ class APIClient:
             mode (str): 评分模式，默认"local"
             user_id (int, 可选): 操作用户ID，用于记录历史
             question_id (int, 可选): 题目ID筛选参数，如果提供则只处理该题目的未评分数据
+            use_multi_agent (bool, 可选): 是否启用多智能体深度阅卷
         Returns:
             Dict[str, Any]: 批量处理结果，包含成功/失败统计和详细结果
         Raises:
@@ -484,6 +486,7 @@ class APIClient:
             "mode": mode,
             "user_id": user_id,
             "question_id": question_id,
+            "use_multi_agent": use_multi_agent,
         }
         return self.post("/grade/batch", json=payload, timeout=timeout or self.long_timeout)
 
@@ -576,7 +579,7 @@ class APIClient:
         return self.get(f"/stats/students-by-score-range/{exam_id}", params=params)
     
     
-    def get_quality_comparison_global_stats(self, exam_id: str,  compare_flag: Optional[int] = None, question_id: Optional[int] = None) -> Dict[str, Any]:
+    def get_quality_comparison_global_stats(self, exam_id: str,  compare_flag: Optional[int] = None, question_id: Optional[int] = None, custom_threshold: Optional[float] = None) -> Dict[str, Any]:
         """
         获取质量对比全局统计信息
         
@@ -593,6 +596,8 @@ class APIClient:
             params["compare_flag"] = compare_flag
         if question_id is not None:
             params["question_id"] = question_id
+        if custom_threshold is not None:
+            params["custom_threshold"] = custom_threshold
             
         response = self.get(f"/stats/quality-comparison-global-stats/{exam_id}", params=params)
         # 提取global_stats字段，保持与UI层期望的数据结构一致
@@ -610,7 +615,8 @@ class APIClient:
         page: int = 1,
         page_size: int = 20,
         order_by: str = "secret_code",
-        order_desc: bool = False
+        order_desc: bool = False,
+        custom_threshold: Optional[float] = None
     ) -> Dict[str, Any]:
         """获取质检对比数据（轻量级，跳过全局统计）"""
         # 构建请求体（与get_quality_comparison相同）
@@ -631,6 +637,8 @@ class APIClient:
             filters["question_ids"] = question_ids
         if secret_codes is not None:
             filters["secret_codes"] = secret_codes
+        if custom_threshold is not None:
+            filters["custom_threshold"] = custom_threshold
             
         # 总是添加filters字段，即使为空
         query_data["filters"] = filters if filters else None
@@ -643,7 +651,8 @@ class APIClient:
         exam_id: str,
         question_id: Optional[int] = None,
         compare_flag: Optional[int] = None,
-        clear_recognition: bool = False
+        clear_recognition: bool = False,
+        custom_threshold: Optional[float] = None
     ) -> Dict[str, Any]:
         """清空质量对比中不一致的数据"""
         # 注意：该后端端点参数为查询参数，POST JSON 会被忽略
@@ -654,6 +663,8 @@ class APIClient:
             params["compare_flag"] = compare_flag
         if clear_recognition:
             params["clear_recognition"] = str(bool(clear_recognition)).lower()
+        if custom_threshold is not None:
+            params["custom_threshold"] = custom_threshold
 
         response = self._request(
             "POST",

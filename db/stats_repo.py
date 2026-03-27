@@ -459,7 +459,8 @@ def get_quality_comparison_data_fast(
     page: int = 1,
     page_size: int = 20,
     order_by: str = "secret_code",
-    order_desc: bool = False
+    order_desc: bool = False,
+    custom_threshold: Optional[float] = None
 ) -> Dict[str, Any]:
     """
     快速获取质量对比分页数据（标准大厂数据流架构）
@@ -475,11 +476,12 @@ def get_quality_comparison_data_fast(
         page_size: 每页大小
         order_by: 排序字段
         order_desc: 是否降序
+        custom_threshold: 自定义对比阈值（如果提供，将覆盖默认的动态阈值）
         
     Returns:
         分页数据和统计信息
     """
-    logger.debug(f"快速获取试卷{exam_id}的质量对比数据，类型={comparison_type}, 页码={page}")
+    logger.debug(f"快速获取试卷{exam_id}的质量对比数据，类型={comparison_type}, 页码={page}, 自定义阈值={custom_threshold}")
     
     from db.question_repo import list_questions_by_exam
     from utils.text_utils import calculate_dynamic_thresholds
@@ -488,13 +490,14 @@ def get_quality_comparison_data_fast(
     try:
         # 获取试卷题目信息并计算阈值
         questions = list_questions_by_exam(exam_id)
-        total_threshold, item_thresholds = calculate_dynamic_thresholds(questions)
+        total_threshold, item_thresholds = calculate_dynamic_thresholds(questions, custom_threshold=custom_threshold)
         
         # 根据comparison_type构建不同的查询
         if comparison_type == "total":
             base_sql, base_params = _build_total_comparison_sql(exam_id, total_threshold)
         elif comparison_type == "item":
-            base_sql, base_params = _build_item_comparison_sql(exam_id, item_thresholds)
+            # 传递 custom_threshold 给 _build_item_comparison_sql
+            base_sql, base_params = _build_item_comparison_sql(exam_id, item_thresholds, custom_threshold)
         else:
             # 默认返回空结果
             return {
@@ -594,7 +597,12 @@ def get_quality_comparison_data_fast(
         db.close()
 
 
-def get_quality_comparison_global_stats(exam_id: str, compare_flag: Optional[int] = None, question_id: Optional[int] = None) -> Dict[str, Any]:
+def get_quality_comparison_global_stats(
+    exam_id: str, 
+    compare_flag: Optional[int] = None, 
+    question_id: Optional[int] = None,
+    custom_threshold: Optional[float] = None
+) -> Dict[str, Any]:
     """
     获取质量对比全局统计信息（高性能版）
     复用分页查询的SQL组件，通过单次查询获取所有统计数据
@@ -603,11 +611,12 @@ def get_quality_comparison_global_stats(exam_id: str, compare_flag: Optional[int
         exam_id: 试卷ID
         compare_flag: 可选的对比标志筛选 (0-5)
         question_id: 可选的题目ID筛选
+        custom_threshold: 自定义阈值（如果提供，将覆盖默认的动态阈值）
         
     Returns:
         全局统计信息，包含详细分组数据
     """
-    logger.debug(f"获取试卷{exam_id}的质量对比全局统计，筛选条件: compare_flag={compare_flag}, question_id={question_id}")
+    logger.debug(f"获取试卷{exam_id}的质量对比全局统计，筛选条件: compare_flag={compare_flag}, question_id={question_id}, custom_threshold={custom_threshold}")
     
     from db.question_repo import list_questions_by_exam
     from utils.text_utils import calculate_dynamic_thresholds
@@ -616,11 +625,12 @@ def get_quality_comparison_global_stats(exam_id: str, compare_flag: Optional[int
     try:
         # 获取试卷题目信息并计算阈值
         questions = list_questions_by_exam(exam_id)
-        total_threshold, item_thresholds = calculate_dynamic_thresholds(questions)
+        total_threshold, item_thresholds = calculate_dynamic_thresholds(questions, custom_threshold=custom_threshold)
         
         # 使用复用的SQL组件构建查询
         total_base_sql, total_params = _build_total_comparison_sql(exam_id, total_threshold)
-        item_base_sql, item_params = _build_item_comparison_sql(exam_id, item_thresholds)
+        item_base_sql, item_params = _build_item_comparison_sql(exam_id, item_thresholds, custom_threshold)
+
         
         # 复用_build_filter_conditions函数构建筛选条件
         compare_flags = [compare_flag] if compare_flag is not None else None
@@ -988,13 +998,18 @@ def _build_threshold_case_sql(item_thresholds: Dict[int, float]) -> str:
     return "CASE " + " ".join(threshold_cases) + " ELSE 1.0 END"
 
 
-def _build_compare_flag_case_sql(threshold_case_sql: str, question_score_sql: str = "1.0") -> str:
+def _build_compare_flag_case_sql(
+    threshold_case_sql: str, 
+    question_score_sql: str = "1.0",
+    custom_threshold: Optional[float] = None
+) -> str:
     """
     构建对比标志的CASE语句（逐题统计用，6类别）
     
     Args:
         threshold_case_sql: 阈值CASE语句
         question_score_sql: 题目总分SQL表达式，用于计算高质量阈值
+        custom_threshold: 可选的自定义阈值，用于替代硬编码的3.0和6.0
         
     Returns:
         对比标志CASE语句字符串
@@ -1002,18 +1017,24 @@ def _build_compare_flag_case_sql(threshold_case_sql: str, question_score_sql: st
     Compare flags:
         0: 不一致 (超出阈值)
         1: 完全一致 (分数相等)
-        2: 阈值内 (分差<=1)
+        2: 阈值内 (分差<=1 或 分差<=custom_threshold)
         3: AI有分人工无分
-        4: 高质量 (人工分数≠0且AI分数≠0，分差在(1,总分1/3)区间)
-        5: 奖励分 (AI分数=0，人工分数≤3)
+        4: 高质量 (人工分数≠0且AI分数≠0，分差在(1,总分1/3)区间 或 分差在(custom_threshold, custom_threshold*2)区间)
+        5: 奖励分 (AI分数=0，人工分数≤3 或 人工分数≤custom_threshold)
     """
+    # 确定阈值数值
+    threshold_val = custom_threshold if custom_threshold is not None else 3.0
+    # 高质量判断的上限，这里简单设为阈值的2倍，或者保留原有的6.0（如果custom_threshold=3.0）
+    high_quality_upper = threshold_val * 2 if custom_threshold is not None else 6.0
+    
+    # 动态构建SQL
     return f"""
     CASE 
-        WHEN ai_score = 0 AND manual_score > 0 AND manual_score <= 3 THEN 5
-        WHEN manual_score = 0 AND ai_score > 0 AND ai_score <= 3 THEN 5
+        WHEN ai_score = 0 AND manual_score > 0 AND manual_score <= {threshold_val} THEN 5
+        WHEN manual_score = 0 AND ai_score > 0 AND ai_score <= {threshold_val} THEN 5
         WHEN ABS(manual_score - ai_score) = 0 THEN 1
-        WHEN ABS(manual_score - ai_score) > 0 AND ABS(manual_score - ai_score) <= 3 THEN 2
-        WHEN manual_score > 0 AND ai_score > 0 AND ABS(manual_score - ai_score) > 3 AND ABS(manual_score - ai_score) <= 6 THEN 4
+        WHEN ABS(manual_score - ai_score) > 0 AND ABS(manual_score - ai_score) <= {threshold_val} THEN 2
+        WHEN manual_score > 0 AND ai_score > 0 AND ABS(manual_score - ai_score) > {threshold_val} AND ABS(manual_score - ai_score) <= {high_quality_upper} THEN 4
         WHEN manual_score = 0 AND ai_score > 0 THEN 3
         ELSE 0
     END
@@ -1087,19 +1108,20 @@ def _build_total_comparison_sql(exam_id: str, total_threshold: float) -> Tuple[s
     return sql, [exam_id]
 
 
-def _build_item_comparison_sql(exam_id: str, item_thresholds: Dict[int, float]) -> Tuple[str, List[Any]]:
+def _build_item_comparison_sql(exam_id: str, item_thresholds: Dict[int, float], custom_threshold: Optional[float] = None) -> Tuple[str, List[Any]]:
     """
     构建逐题对比SQL查询（使用JOIN优化性能）
     
     Args:
         exam_id: 试卷ID
         item_thresholds: 题目阈值映射
+        custom_threshold: 自定义阈值
         
     Returns:
         SQL查询字符串和参数列表
     """
     threshold_case_sql = _build_threshold_case_sql(item_thresholds)
-    compare_flag_case_sql = _build_compare_flag_case_sql(threshold_case_sql, "question_score")
+    compare_flag_case_sql = _build_compare_flag_case_sql(threshold_case_sql, "question_score", custom_threshold)
     
     sql = f"""
     SELECT 

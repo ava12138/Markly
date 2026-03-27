@@ -44,6 +44,7 @@ from .image_repo import (
     insert_image_record,
     scan_and_insert_images,
     get_unrecognized_images,
+    get_unrecognized_count,
     get_student_original_image,
     batch_get_student_question_image,
 )
@@ -57,6 +58,7 @@ from .result_repo import (
     get_results_by_question,
     get_student_completion_status,
     get_ungraded_results,
+    get_ungraded_count,
     get_results_with_user_info,
     get_manual_score_for_student_question,
     get_results_by_compatison,
@@ -134,6 +136,18 @@ from .task_repo import (
     get_task_record,
     update_task_priority,
     list_tasks as list_task_records,
+    claim_task,
+    update_heartbeat,
+    complete_task,
+    get_stale_tasks,
+    reset_task_to_pending,
+    get_task_payload,
+)
+from .solution_space_repo import (
+    get_solution_space,
+    has_solution_space,
+    save_solution_space,
+    delete_solution_space,
 )
 
 # --- 统一导出所有公共 API ---
@@ -169,6 +183,7 @@ __all__ = [
     "insert_image_record",
     "scan_and_insert_images",
     "get_unrecognized_images",
+    "get_unrecognized_count",
     "get_student_original_image",
     "batch_get_student_question_image",
     # --- 结果管理 (result_repo) ---
@@ -181,6 +196,8 @@ __all__ = [
     "get_results_by_question",
     "get_student_completion_status",
     "get_ungraded_results",
+    "get_ungraded_count",
+    "get_results_with_user_info",
     "get_manual_score_for_student_question",
     "get_results_by_compatison",
     # --- 用户管理 (user_repo) ---
@@ -235,4 +252,15 @@ __all__ = [
     "get_task_record",
     "update_task_priority",
     "list_task_records",
+    "claim_task",
+    "update_heartbeat",
+    "complete_task",
+    "get_stale_tasks",
+    "reset_task_to_pending",
+    "get_task_payload",
+    # --- 解题空间管理 (solution_space_repo) ---
+    "get_solution_space",
+    "has_solution_space",
+    "save_solution_space",
+    "delete_solution_space",
 ]

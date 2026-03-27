@@ -130,6 +130,24 @@ class LocalGrader(BaseGrader):
             add_generation_prompt=True,
         )
 
+    def _strip_echo(self, output_text: str, input_text: str) -> str:
+        s = (output_text or "").strip()
+        if not s:
+            return ""
+        inp = input_text or ""
+        candidates = [inp, inp[-1024:], inp[-512:], inp[-256:], inp[-128:], inp[-64:]]
+        for c in candidates:
+            if c and s.startswith(c):
+                s = s[len(c):].lstrip()
+                break
+        prefixes = ["assistant:", "Assistant:", "助手：", "回复：", "答复：", "回应：", "回答："]
+        for p in prefixes:
+            if s.lower().startswith(p.lower()):
+                s = s[len(p):].lstrip()
+                break
+        s = s.replace("<|im_end|>", "").strip()
+        return s
+
     def _build_prompt(self, question: Question, student_answer: str) -> str:
         return GraderPrompts.get_prompt(question, student_answer)
 
@@ -170,8 +188,6 @@ class LocalGrader(BaseGrader):
                         "top_p": self.top_p,
                         "top_k": self.top_k,
                         "repetition_penalty": self.repetition_penalty,
-                        "pad_token_id": self.tokenizer.eos_token_id,    # 填充标记（使用EOS作为PAD）
-                        "eos_token_id": self.tokenizer.eos_token_id,    # 结束标记
                     })
                     # 尝试传入 min_p；若模型不支持，将优雅回退
                     try:
@@ -179,12 +195,16 @@ class LocalGrader(BaseGrader):
                             **inputs,
                             **gen_kwargs,
                             min_p=self.min_p,
+                            pad_token_id=self.tokenizer.eos_token_id,
+                            eos_token_id=self.tokenizer.eos_token_id,
                         )
                     except TypeError:
                         logger.debug("min_p 不被当前模型的 generate 接口支持，已跳过该参数。")
                         output_ids = self.model.generate(
                             **inputs,
                             **gen_kwargs,
+                            pad_token_id=self.tokenizer.eos_token_id,
+                            eos_token_id=self.tokenizer.eos_token_id,
                         )
                 else:
                     output_ids = self.model.generate(
@@ -462,9 +482,10 @@ class LocalGrader(BaseGrader):
                         "top_p": self.top_p,
                         "top_k": self.top_k,
                         "repetition_penalty": self.repetition_penalty,
-                        "pad_token_id": self.tokenizer.eos_token_id,
-                        "eos_token_id": self.tokenizer.eos_token_id,
                     })
+                    # 防御性清理：确保不会与显式参数冲突
+                    gen_kwargs.pop("pad_token_id", None)
+                    gen_kwargs.pop("eos_token_id", None)
 
                 with torch.no_grad():
                     try:
@@ -515,6 +536,7 @@ class LocalGrader(BaseGrader):
                         logger.info(f"✗ 题目 {qid} 评分失败: {parse_err}")
 
             except Exception as batch_err:
+                logger.error(f"Batch generation failed (batch size: {len(chunk_texts)}): {batch_err}", exc_info=True)
                 for j in range(len(chunk_indices)):
                     results[chunk_indices[j]] = (chunk_qids[j], 0.0, f"批量生成失败: {batch_err}")
                     state["failed_count"] += 1

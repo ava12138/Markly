@@ -337,6 +337,7 @@ async def get_quality_comparison(
         compare_flags = filters.compare_flags if filters else None
         question_ids = filters.question_ids if filters else None
         secret_codes = filters.secret_codes if filters else None
+        custom_threshold = filters.custom_threshold if filters else None
         
         # 分页查询路由专注于分页数据，不再处理全局统计
         # 全局统计请使用专门的 /quality-comparison-global-stats/{exam_id} API
@@ -358,7 +359,8 @@ async def get_quality_comparison(
             page=effective_page,
             page_size=effective_page_size,
             order_by=effective_order_by,
-            order_desc=effective_order_desc
+            order_desc=effective_order_desc,
+            custom_threshold=custom_threshold
         )
         
         # 转换为响应格式
@@ -398,6 +400,7 @@ async def get_quality_comparison_global_stats(
     exam_id: str,
     compare_flag: Optional[int] = Query(None, description="筛选对比标志: 0=不一致, 1=完全一致, 2=阈值内, 3=异常, 4=高质量, 5=奖励分"),
     question_id: Optional[int] = Query(None, description="筛选题目ID"),
+    custom_threshold: Optional[float] = Query(None, description="自定义对比阈值"),
     current_user: User = Depends(require_authenticated_user)
 ) -> BaseResponse:
     """
@@ -405,14 +408,15 @@ async def get_quality_comparison_global_stats(
     专门用于获取全局统计，不包含分页数据，提高前端性能
     """
     try:
-        logger.info(f"获取试卷 {exam_id} 的质量对比全局统计，筛选条件:   compare_flag={compare_flag}, question_id={question_id}")
+        logger.info(f"获取试卷 {exam_id} 的质量对比全局统计，筛选条件:   compare_flag={compare_flag}, question_id={question_id}, custom_threshold={custom_threshold}")
         
         # 调用数据库层的全局统计函数（避免命名冲突）
         from db import get_quality_comparison_global_stats as get_global_stats_db
         global_stats_data = get_global_stats_db(
             exam_id, 
             compare_flag=compare_flag, 
-            question_id=question_id
+            question_id=question_id,
+            custom_threshold=custom_threshold
         )
         
         # 直接返回全局统计数据
@@ -435,6 +439,7 @@ async def clear_mismatched_data(
     question_id: Optional[int] = None,
     compare_flag: Optional[int] = None,
     clear_recognition: bool = False,
+    custom_threshold: Optional[float] = Query(None, description="自定义对比阈值"),
     current_user: User = Depends(require_authenticated_user)
 ):
     """
@@ -445,19 +450,20 @@ async def clear_mismatched_data(
         question_id: 题号筛选（可选）
         compare_flag: 比对结果筛选（可选，0=不一致，1=一致，2=阈值内，3=异常，4=高质量，5=奖励分）
         clear_recognition: 是否同时清除识别内容（可选，默认False）
+        custom_threshold: 自定义阈值（可选）
         current_user: 当前登录用户
     
     Returns:
         标准化的清空结果响应
     """
-    logger.info(f"用户 {current_user.username} 请求清空试卷 {exam_id} 的不一致数据，筛选条件: question_id={question_id}, compare_flag={compare_flag}, clear_recognition={clear_recognition}")
+    logger.info(f"用户 {current_user.username} 请求清空试卷 {exam_id} 的不一致数据，筛选条件: question_id={question_id}, compare_flag={compare_flag}, clear_recognition={clear_recognition}, custom_threshold={custom_threshold}")
     
     try:
         # 如果有筛选条件，使用新的带筛选条件的清理函数
-        if question_id is not None or compare_flag is not None or clear_recognition:
+        if question_id is not None or compare_flag is not None or clear_recognition or custom_threshold is not None:
             from db import clear_mismatched_results_with_filters
             affected_count = clear_mismatched_results_with_filters(
-                exam_id, question_id, compare_flag, clear_recognition
+                exam_id, question_id, compare_flag, clear_recognition, custom_threshold=custom_threshold
             )
         
         # 根据 compare_flag 动态生成更准确的提示文案

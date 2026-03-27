@@ -240,6 +240,11 @@ class DatabaseManager:
                 user_id INTEGER,
                 exam_id TEXT,
                 parameters TEXT,
+                worker_id TEXT,
+                heartbeat_at TIMESTAMP,
+                started_at TIMESTAMP,
+                completed_at TIMESTAMP,
+                error_message TEXT,
                 created_at TIMESTAMP DEFAULT (datetime('now', '+8 hours')),
                 updated_at TIMESTAMP DEFAULT (datetime('now', '+8 hours'))
             );
@@ -250,6 +255,13 @@ class DatabaseManager:
             """
             CREATE INDEX IF NOT EXISTS idx_tasks_status_type
             ON tasks (status, task_type);
+            """
+        )
+
+        cursor.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_tasks_heartbeat
+            ON tasks (heartbeat_at) WHERE status = 'running';
             """
         )
 
@@ -414,6 +426,33 @@ class DatabaseManager:
                     logger.info(f"已根据 mh 回填 mh_int（仅数字值），受影响行数: {affected}")
             except Exception as e:
                 logger.error(f"mh_int 回填失败: {e}")
+
+        # 迁移5: 为 tasks 表添加 worker_id, heartbeat_at, started_at, completed_at, error_message 字段
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks';")
+        if cursor.fetchone():
+            cursor.execute("PRAGMA table_info(tasks)")
+            task_columns = [row[1] for row in cursor.fetchall()]
+            task_missing = []
+            if 'worker_id' not in task_columns:
+                task_missing.append(('worker_id', 'TEXT'))
+            if 'heartbeat_at' not in task_columns:
+                task_missing.append(('heartbeat_at', 'TIMESTAMP'))
+            if 'started_at' not in task_columns:
+                task_missing.append(('started_at', 'TIMESTAMP'))
+            if 'completed_at' not in task_columns:
+                task_missing.append(('completed_at', 'TIMESTAMP'))
+            if 'error_message' not in task_columns:
+                task_missing.append(('error_message', 'TEXT'))
+            if task_missing:
+                logger.info("正在迁移数据库：为tasks表添加僵尸任务检测字段...")
+                for col_name, col_type in task_missing:
+                    try:
+                        cursor.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_type}")
+                        logger.info(f"已添加列: tasks.{col_name}")
+                    except Exception as e:
+                        logger.error(f"添加列 {col_name} 失败: {e}")
+                self.conn.commit()
+                logger.info("数据库迁移完成: tasks表僵尸任务检测字段已添加")
 
     # ---------------------------------------------------------
     #               试卷与题目相关操作

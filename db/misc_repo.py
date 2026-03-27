@@ -525,7 +525,8 @@ def clear_mismatched_results_with_filters(
     exam_id: str, 
     question_id: Optional[int] = None,
     compare_flag: Optional[int] = None,
-    clear_recognition: bool = False
+    clear_recognition: bool = False,
+    custom_threshold: Optional[float] = None
 ) -> int:
     """
     根据筛选条件清空不一致的数据，以便重新识别和阅卷。
@@ -535,6 +536,7 @@ def clear_mismatched_results_with_filters(
         question_id (Optional[int]): 题号筛选
         compare_flag (Optional[int]): 比对结果筛选 
         clear_recognition (bool): 是否同时清除识别内容
+        custom_threshold (Optional[float]): 自定义阈值
     
     Returns:
         int: 受影响的记录数
@@ -550,7 +552,7 @@ def clear_mismatched_results_with_filters(
             
             # 获取题目信息用于计算阈值
             questions = list_questions_by_exam(exam_id)
-            _, item_thresholds = calculate_dynamic_thresholds(questions)
+            _, item_thresholds = calculate_dynamic_thresholds(questions, custom_threshold=custom_threshold)
             
             item_score_pairs = get_item_score_pairs(exam_id)
             

@@ -46,7 +46,9 @@ class TaskService:
                 return api_client.batch_grade(
                     exam_id=exam_id,
                     mode=mode,
-                    user_id=user_id
+                    user_id=user_id,
+                    use_multi_agent=parameters.get("use_multi_agent", False) if parameters else False,
+                    question_id=parameters.get("question_id") if parameters else None
                 )
             else:
                 raise ValueError(f"不支持的任务类型: {task_type}")

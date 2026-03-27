@@ -566,14 +566,43 @@ class GradingUIComponents(BaseUIComponents):
         # 优先使用传入的 image_url (新模式)
         if image_url:
             import os
-            base = os.getenv("FASTAPI_BASE", "http://127.0.0.1:8088")
+            from pathlib import Path
+            from PIL import Image
+            base = os.getenv("FASTAPI_BASE", "http://127.0.0.1:8088").rstrip("/")
+            local_root = os.getenv("LOCAL_IMAGE_ROOT", "/data/lzx/images").rstrip("/")
+
+            def _to_local_path(u: str) -> str | None:
+                if not u:
+                    return None
+                if u.startswith("http"):
+                    idx = u.find("/static/")
+                    if idx != -1:
+                        rel = u[idx:]
+                        return rel.replace("/static", local_root, 1)
+                    return None
+                elif u.startswith("/static"):
+                    return u.replace("/static", local_root, 1)
+                else:
+                    rel = f"/{u.lstrip('/')}"
+                    if rel.startswith("/static"):
+                        return rel.replace("/static", local_root, 1)
+                    return None
+
+            lp = _to_local_path(image_url)
+            if lp and os.path.exists(lp):
+                try:
+                    img = Image.open(lp)
+                    st.image(img, use_container_width=True)
+                    return
+                except Exception:
+                    pass
+
             if image_url.startswith("http"):
-                url = image_url
-                st.image(url, use_container_width=True)
+                st.image(image_url, use_container_width=True)
             elif image_url.startswith("/"):
                 st.html(f"<img src=\"{image_url}\" style=\"width:100%;height:auto;\" alt=\"答题卡图片\">")
             else:
-                url = f"{base.rstrip('/')}/{image_url.lstrip('/')}"
+                url = f"{base}/{image_url.lstrip('/')}"
                 st.image(url, use_container_width=True)
             return
 
@@ -604,7 +633,15 @@ class GradingUIComponents(BaseUIComponents):
                 st.error(f"加载图片失败: {e}")
                 return
         else:
-            st.info("该题目没有关联的图片。")
+            try:
+                from PIL import Image
+                if image_path_str:
+                    img = Image.open(image_path_str)
+                    st.image(img, use_container_width=True)
+                else:
+                    st.info("该题目没有关联的图片。")
+            except Exception as e:
+                st.error(f"加载图片失败: {e}")
 
     @staticmethod
     def _display_ocr_results(question: Question, student: Dict, key_prefix: str = "") -> str:

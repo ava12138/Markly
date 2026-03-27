@@ -318,7 +318,7 @@ if auth_manager.is_authenticated():
     
     # 主标题
     st.html('<h1 class="main-title">智慧阅卷系统</h1>')
-    st.html('<p class="main-subtitle">基于人工智能大模型的智能阅卷平台</p>')
+    st.html('<p class="main-subtitle">成人高考理科填空题智慧阅卷系统</p>')
     
     # 添加一些垂直间距
     st.html('<div style="height: 2rem;"></div>')
@@ -405,7 +405,7 @@ if auth_manager.is_authenticated():
 else:
     # 用户未登录，显示登录界面
     st.html('<h1 class="main-title">智慧阅卷系统</h1>')
-    st.html('<p class="main-subtitle">基于人工智能大模型的智能阅卷平台</p>')
+    st.html('<p class="main-subtitle">成人高考理科填空题智慧阅卷系统</p>')
     
     # 使用列布局让登录表单居中且宽度合适
     col1, col2, col3 = st.columns([1, 2, 1])

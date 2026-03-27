@@ -27,58 +27,23 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"启动时清理过期会话失败: {e}")
 
-    # 预加载本地OCR模型（强制本地，无微服务模式）
+    # 启动Redis任务管理器监控（僵尸任务检测）
     try:
-        enable_local_ocr = os.getenv("ENABLE_LOCAL_GPU", "true").lower() == "true"
-        preload_ocr_on_start = os.getenv("OCR_PRELOAD_ON_START", "true").lower() == "true"
-        if enable_local_ocr and preload_ocr_on_start:
-            from core.ocr.providers.local_service.service import get_ocr_service
-            get_ocr_service()
-            app.state.local_ocr_service_failed = False
-            logger.info("本地OCR服务已在启动阶段预加载完成")
-        else:
-            app.state.local_ocr_service_failed = True
-            if not enable_local_ocr:
-                logger.info("已禁用本地GPU (ENABLE_LOCAL_GPU=false)")
-            elif not preload_ocr_on_start:
-                logger.info("已关闭启动时预加载OCR模型 (OCR_PRELOAD_ON_START=false)")
+        from core.task_manager import task_manager
+        task_manager.start_monitor()
+        logger.info("Redis任务监控线程已启动")
     except Exception as e:
-        app.state.local_ocr_service_failed = True
-        logger.warning(f"启动时预加载本地OCR模型失败: {e}")
+        logger.warning(f"启动Redis任务监控失败: {e}")
 
-    # 预加载本地阅卷模型（与OCR类似，在启动阶段完成模型加载，避免首次调用等待）
-    try:
-        enable_local_grader = os.getenv("ENABLE_LOCAL_GRADER", "true").lower() == "true"
-        preload_on_start = os.getenv("GRADER_PRELOAD_ON_START", "true").lower() == "true"
-        if enable_local_grader and preload_on_start:
-            from core.graders import preload_local_grader
-            # 可通过环境变量配置模型名/生成长度/并发度，无需在此处显式传参
-            preload_local_grader()
-            app.state.local_grader_failed = False
-            logger.info("本地阅卷器模型已在启动阶段预加载完成")
-        else:
-            app.state.local_grader_failed = True
-            if not enable_local_grader:
-                logger.info("已禁用本地阅卷器预加载 (ENABLE_LOCAL_GRADER=false)")
-            elif not preload_on_start:
-                logger.info("已关闭启动时预加载阅卷模型 (GRADER_PRELOAD_ON_START=false)")
-    except Exception as e:
-        app.state.local_grader_failed = True
-        logger.warning(f"启动时预加载本地阅卷模型失败: {e}")
-    
     yield
-    
-    # 关闭时 - 清理OCR服务资源（仅本地模式）
+
+    # 关闭Redis任务监控
     try:
-        if os.getenv("ENABLE_LOCAL_GPU", "true").lower() == "true":
-            if not getattr(app.state, 'local_ocr_service_failed', False):
-                from core.ocr.providers.local_service.service import get_ocr_service
-                service = get_ocr_service()
-                service.stop_service()
-                logger.info("OCR 服务已停止")
-                
+        from core.task_manager import task_manager
+        task_manager.stop_monitor()
+        logger.info("Redis任务监控线程已停止")
     except Exception as e:
-        logger.error(f"应用关闭时清理资源失败: {e}", exc_info=True)
+        logger.warning(f"停止Redis任务监控失败: {e}")
 
 # --- 应用初始化 ---
 app = FastAPI(

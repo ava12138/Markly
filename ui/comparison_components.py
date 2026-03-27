@@ -40,11 +40,18 @@ class ComparisonUIComponents:
         exam_id: str,
         question_id: Optional[int] = None,
         compare_flag: Optional[int] = None,
-        clear_recognition: bool = False
+        clear_recognition: bool = False,
+        custom_threshold: Optional[float] = None
     ):
         """清空不一致数据"""
         try:
-            result = ComparisonService.clear_mismatched_data(exam_id, question_id, compare_flag, clear_recognition)
+            result = ComparisonService.clear_mismatched_data(
+                exam_id, 
+                question_id, 
+                compare_flag, 
+                clear_recognition, 
+                custom_threshold=custom_threshold
+            )
             affected_count = result.get('affected_count', 0)
             
             # 构建筛选条件描述
@@ -54,6 +61,8 @@ class ComparisonUIComponents:
             if compare_flag is not None:
                 flag_desc = {0: "不一致", 1: "一致", 2: "阈值内", 3: "异常", 4: "高质量", 5: "奖励分"}.get(compare_flag, "未知")
                 filter_desc.append(flag_desc)
+            if custom_threshold is not None:
+                filter_desc.append(f"阈值{custom_threshold}")
             
             if filter_desc:
                 filter_text = f"（筛选条件：{', '.join(filter_desc)}）"
@@ -112,6 +121,22 @@ class ComparisonUIComponents:
                 help="勾选后将同时清除OCR识别的内容，不勾选则只清除评分",
                 value=False
             )
+
+            # 自定义阈值输入
+            custom_threshold_input = st.text_input(
+                "自定义清理阈值", 
+                key="clear_custom_threshold", 
+                placeholder="默认",
+                help="输入自定义阈值用于清理不一致数据。如果不填，将使用默认规则（填空0，主观1）"
+            )
+            
+            # 解析自定义阈值
+            custom_threshold_val = None
+            if custom_threshold_input and custom_threshold_input.strip():
+                try:
+                    custom_threshold_val = float(custom_threshold_input)
+                except ValueError:
+                    st.warning("输入的阈值不是有效的数字，将使用默认规则")
                         
             if st.button("🗑️ 清空不一致数据", key="clear_mismatched", use_container_width=True):
                 # 获取当前选中的试卷ID
@@ -127,10 +152,10 @@ class ComparisonUIComponents:
                         )
                         
                         # 添加调试日志，帮助排查问题
-                        logger.info(f"清理不一致数据 - 试卷ID: {current_exam_id}, 题号筛选: {sidebar_question_filter} -> {question_id}, 比对结果筛选: {sidebar_flag_filter} -> {compare_flag}, 清除识别内容: {clear_recognition}")
+                        logger.info(f"清理不一致数据 - 试卷ID: {current_exam_id}, 题号筛选: {sidebar_question_filter} -> {question_id}, 比对结果筛选: {sidebar_flag_filter} -> {compare_flag}, 清除识别内容: {clear_recognition}, 自定义阈值: {custom_threshold_val}")
                         
                         ComparisonUIComponents.clear_mismatched_data(
-                            current_exam_id, question_id, compare_flag, clear_recognition
+                            current_exam_id, question_id, compare_flag, clear_recognition, custom_threshold=custom_threshold_val
                         )
                         st.toast("清空不一致数据成功")
                     else:
@@ -326,8 +351,9 @@ class ComparisonUIComponents:
         total_pagination = total_response.get("pagination", {})
         
         # 基于当前筛选结果计算统计信息
+        # 若希望总分统计也受阈值影响，可与逐题阈值输入共用；此处复用逐题阈值输入值
         total_stats = ComparisonUIComponents._calculate_filtered_stats(
-            total_items, total_pagination, "total", question_id=None, compare_flag=total_flag
+            total_items, total_pagination, "total", question_id=None, compare_flag=total_flag, custom_threshold=st.session_state.get("item_threshold_input") and float(st.session_state.get("item_threshold_input")) if st.session_state.get("item_threshold_input") and str(st.session_state.get("item_threshold_input")).strip() else None
         )
 
         # 使用现代化设计的统计卡片
@@ -559,6 +585,13 @@ class ComparisonUIComponents:
         item_compare_flags = [item_flag] if item_flag is not None else None
         item_question_ids = [question_id] if question_id is not None else None
         
+        # 处理自定义阈值
+        try:
+            custom_threshold_val = float(item_threshold_input) if item_threshold_input and item_threshold_input.strip() else None
+        except ValueError:
+            st.warning("输入的阈值不是有效的数字，将使用默认阈值")
+            custom_threshold_val = None
+        
         try:
             # 使用快速分页API获取逐题数据（标准大厂架构）
             item_response = ComparisonService.get_comparison_data(
@@ -572,10 +605,11 @@ class ComparisonUIComponents:
                 order_by="secret_code",
                 order_desc=False,
                 include_global_stats=False,  # 不包含全局统计，提高性能
+                custom_threshold=custom_threshold_val, # 传递自定义阈值
             )
         except Exception as e:
             st.error(f"🚨 获取逐题数据失败: {e}")
-            st.write(f"📋 请求参数: comparison_type=item, page={item_page_num}, page_size={item_page_size}")
+            st.write(f"📋 请求参数: comparison_type=item, page={item_page_num}, page_size={item_page_size}, custom_threshold={custom_threshold_val}")
             st.write(f"📋 筛选条件: question_ids={item_question_ids}, compare_flags={item_compare_flags}")
             return
         
@@ -585,7 +619,7 @@ class ComparisonUIComponents:
         
         # 基于当前筛选结果计算统计信息
         item_stats = ComparisonUIComponents._calculate_filtered_stats(
-            item_items, item_pagination, "item", question_id=question_id, compare_flag=item_flag
+            item_items, item_pagination, "item", question_id=question_id, compare_flag=item_flag, custom_threshold=custom_threshold_val
         )
 
         col1, col2, col3, col4, col5, col6, col7 = st.columns(7)
@@ -755,7 +789,7 @@ class ComparisonUIComponents:
 
     @staticmethod
     @st.cache_data(ttl=300, show_spinner=True)  # 缓存5分钟，避免频繁API调用
-    def _get_cached_global_stats(exam_id: str) -> dict:
+    def _get_cached_global_stats(exam_id: str, custom_threshold: Optional[float] = None) -> dict:
         """
         获取缓存的全局统计数据
         
@@ -766,8 +800,8 @@ class ComparisonUIComponents:
             dict: 全局统计数据，包含新的详细统计结构
         """
         try:
-            # 首先尝试调用ComparisonService获取全局统计数据
-            global_stats = ComparisonService.get_comparison_global_stats(exam_id)
+            # 首先尝试调用ComparisonService获取全局统计数据（透传自定义阈值）
+            global_stats = ComparisonService.get_comparison_global_stats(exam_id, custom_threshold=custom_threshold)
             
             # 确保返回完整的数据结构，即使API调用失败
             if not global_stats:
@@ -829,7 +863,7 @@ class ComparisonUIComponents:
 
     @staticmethod
     def _calculate_filtered_stats(items: List[dict], pagination: dict, comparison_type: str, 
-                                question_id: int = None, compare_flag: int = None) -> dict:
+                                question_id: int = None, compare_flag: int = None, custom_threshold: Optional[float] = None) -> dict:
         """
         计算筛选后的统计信息
         
@@ -851,7 +885,7 @@ class ComparisonUIComponents:
             try:
                 from services.comparison_service import ComparisonService
                 filtered_stats = ComparisonService.get_comparison_global_stats_with_filters(
-                    exam_id, compare_flag=compare_flag, question_id=question_id
+                    exam_id, compare_flag=compare_flag, question_id=question_id, custom_threshold=custom_threshold
                 )
                 
                 # 从筛选结果中获取对应类型的统计数据
@@ -890,7 +924,7 @@ class ComparisonUIComponents:
                 # 回退到全局统计数据
         
         # 无筛选条件或API调用失败，使用缓存的全局统计数据
-        cached_global_stats = ComparisonUIComponents._get_cached_global_stats(exam_id)
+        cached_global_stats = ComparisonUIComponents._get_cached_global_stats(exam_id, custom_threshold=custom_threshold)
         comparison_type_stats = cached_global_stats.get("comparison_type_stats", {})
         
         if comparison_type == "total":

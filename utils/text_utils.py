@@ -1,17 +1,18 @@
 import re
 import json
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Tuple, Optional
 import logging
 from schemas import Question
 
 logger = logging.getLogger(__name__)
 
-def calculate_dynamic_thresholds(questions: List[Question]) -> Tuple[float, Dict[int, float]]:
+def calculate_dynamic_thresholds(questions: List[Question], custom_threshold: Optional[float] = None) -> Tuple[float, Dict[int, float]]:
     """
     基于试卷题目信息动态计算对比阈值
     
     Args:
         questions: 题目列表
+        custom_threshold: 可选的自定义阈值，如果提供，所有题目都使用此阈值
         
     Returns:
         (total_threshold, item_thresholds): 总分阈值和逐题阈值字典
@@ -22,27 +23,35 @@ def calculate_dynamic_thresholds(questions: List[Question]) -> Tuple[float, Dict
     # 计算主观题数量
     subjective_count = sum(1 for q in questions if q.question_type == "subjective")
     
-    # 1. 总分阈值：主观题数量 × 1分
-    total_threshold = subjective_count * 1.0
-    
-    # 2. 逐题阈值计算
+    # 1. 逐题阈值计算
     item_thresholds = {}
     for question in questions:
         question_id = question.id
         question_type = question.question_type
         
         if question_type == "fill_blank":
-            # 填空题：不允许误差
+            # 填空题：不允许误差（即使有自定义阈值也强制为0）
             threshold = 0.0
-        elif question_type == "subjective":
-            # 主观题：允许1分误差
-            threshold = 1.0
+        elif custom_threshold is not None:
+            # 如果有自定义阈值，直接使用
+            threshold = custom_threshold
         else:
-            # 其他题型：默认1分误差
-            threshold = 1.0
+            if question_type == "subjective":
+                # 主观题：允许1分误差
+                threshold = 1.0
+            else:
+                # 其他题型：默认1分误差
+                threshold = 1.0
         
         item_thresholds[question_id] = threshold
+
+    # 2. 总分阈值：主观题数量 × (自定义阈值 or 1分)
+    # 如果没有主观题（或者未正确标记），回退到使用所有题目数量，或者至少为1以避免0阈值
+    effective_count = subjective_count if subjective_count > 0 else len(questions)
     
+    # 使用自定义阈值或默认1.0
+    base_threshold = custom_threshold if custom_threshold is not None else 1.0
+    total_threshold = effective_count * base_threshold
     
     return total_threshold, item_thresholds
 

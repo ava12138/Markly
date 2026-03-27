@@ -270,18 +270,20 @@ class DashboardUIComponents:
                 )
                 st.session_state["grade_model_display_dashboard"] = grade_model_dashboard   
                 st.caption(f"💡 当前评分模式: {grade_mode}")             
+                use_multi_agent = st.checkbox("启用多智能体深度阅卷", value=False)
                 # 评分启动按钮
                 if st.button("🚀 启动批量评分", key="start_batch_grade", use_container_width=True):
                     try:
                         current_user_id = AuthManager.get_current_user_id()
-                        logger.info(f"用户{current_user_id}启动批量评分 exam_id={selected_exam_id}, mode={grade_mode}, question_id={selected_question_id}")
+                        logger.info(f"用户{current_user_id}启动批量评分 exam_id={selected_exam_id}, mode={grade_mode}, question_id={selected_question_id}, use_multi_agent={use_multi_agent}")
                         
                         # 使用异步API调用，传递question_id参数
                         result = GradingService.trigger_batch_grading(
                                 exam_id=selected_exam_id,
                                 mode=grade_mode,
                                 user_id=current_user_id,
-                                question_id=selected_question_id
+                                question_id=selected_question_id,
+                                use_multi_agent=use_multi_agent
                         )
                         
                         # 获取task_id

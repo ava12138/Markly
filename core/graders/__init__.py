@@ -1,139 +1,251 @@
 """
-智能阅卷器工厂
-根据指定的模式返回一个具体的阅卷器实例。
+评分系统核心模块
+
+基于LangGraph的多智能体评分系统
+
+架构：
+- Non-PRM Grader: 快速标准评分
+- PRM Grader: 细粒度分步评分
+- QA Agent: 质量审核
+
+使用方式：
+    from core.graders import grade_with_multi_agent, perform_grade
+
+    # 多智能体评分
+    result = grade_with_multi_agent(
+        question="计算 1+1=?",
+        student_answer="1+1=2",
+        question_type="fill_blank",
+        standard_answer="2",
+        max_score=10
+    )
+
+    # 统一评分入口（兼容旧API）
+    results = perform_grade(questions, answers, mode="local")
 """
+from __future__ import annotations
+
+import os
 import logging
-from typing import Dict, List, Tuple, NamedTuple
-from .base import BaseGrader
-from .local_grader import LocalGrader
-from schemas import Question, GradeScore
+from typing import List, Optional, Tuple, Any
+
+from schemas import Question, GradeResult
 
 logger = logging.getLogger(__name__)
 
-# 在这里可以添加更多阅卷器
-GRADER_MAP = {
-    "local": LocalGrader,
-}
+# =============================================================================
+# 第一部分：LangGraph 多智能体相关导出
+# =============================================================================
 
-__all__ = ["GRADER_MAP", "perform_grade"]
+from core.graders.multi_agent_grader import (
+    GradingState,
+    GradingDecision,
+    create_grading_graph,
+    grade_with_multi_agent,
+    MultiAgentGrader,
+    GradeResult as LangGraphGradeResult,
+)
+from db import (
+    save_solution_space,
+    get_solution_space,
+    has_solution_space,
+    delete_solution_space,
+)
 
-# 全局阅卷器缓存，避免重复创建实例
-_grader_cache: Dict[str, BaseGrader] = {}
+# =============================================================================
+# 第二部分：评分器映射和统一入口
+# =============================================================================
 
-def _get_grader(mode: str = "local", **kwargs) -> BaseGrader:
+def _get_grader(mode: str):
     """
-    获取一个阅卷器的实例（带缓存机制）。
+    根据mode获取对应的评分器实例
 
     Args:
-        mode (str): 阅卷器模式，例如 "api"、"local" 或 "curl"。
-        **kwargs: 传递给阅卷器构造函数的额外参数。
+        mode: 评分模式 ("local", "api", "vllm", "multi_agent")
 
     Returns:
-        BaseGrader: 一个具体的阅卷器实例。
-
-    Raises:
-        ValueError: 如果请求的模式不存在。
+        评分器实例
     """
-    global _grader_cache
-    
-    grader_class = GRADER_MAP.get(mode)
-    if not grader_class:
-        raise ValueError(f"未知的阅卷器模式: '{mode}'. 可用模式: {list(GRADER_MAP.keys())}")
-    
-    # 生成缓存键，考虑所有参数
-    cache_key = f"{mode}_{hash(str(sorted(kwargs.items())))}"
-    
-    # 检查缓存
-    if cache_key in _grader_cache:
-        return _grader_cache[cache_key]
-    
-    # 创建新实例并缓存
-    grader = grader_class(**kwargs)
-    _grader_cache[cache_key] = grader
-    
-    return grader
+    if mode == "local":
+        from core.graders.local_grader import LocalGrader
+        return LocalGrader()
+    elif mode == "api":
+        from core.graders.api_grader import APIGrader
+        return APIGrader()
+    elif mode in ("vllm", "multi_agent"):
+        from core.graders.multi_agent_grader import MultiAgentGrader
+        return MultiAgentGrader()
+    elif mode == "vllm_normal":
+        from core.graders.vllm_normal_grader import VLLMNormalGrader
+        return VLLMNormalGrader()
+    else:
+        raise ValueError(f"未知的评分模式: {mode}")
 
-def clear_grader_cache():
-    """清空阅卷器缓存（用于测试或重置）"""
-    global _grader_cache
-    _grader_cache.clear()
 
-def preload_local_grader(**kwargs) -> BaseGrader:
-    """
-    预加载本地阅卷器模型，便于服务启动后直接可用。
+GRADER_MAP = {
+    "local": "LocalGrader (本地GPU)",
+    "api": "APIGrader (阿里云百炼API)",
+    "vllm": "MultiAgentGrader (vLLM多智能体)",
+    "multi_agent": "MultiAgentGrader (vLLM多智能体)",
+    "vllm_normal": "VLLMNormalGrader (vLLM普通模型)",
+}
 
-    与 perform_grade 使用的阅卷器工厂保持一致，实例会被缓存，重复调用不会重复加载。
-    可通过环境变量配置模型：
-    - GRADE_LOCAL_MODEL_NAME
-    - GRADE_MAX_NEW_TOKENS
-    - GRADE_CONCURRENCY
-    """
-    grader = _get_grader("local", **kwargs)
-    logger.info("本地阅卷器已预加载完成。")
-    return grader
 
 def perform_grade(
     questions: List[Question],
     answers: List[str],
-    mode: str,
-    use_concurrent: bool = False,  # 新增参数，控制是否并发
-    task_id: str = None,  # 新增参数，用于取消检查
-    **kwargs,
-) -> List[GradeScore]:
+    mode: str = "local",
+    use_concurrent: bool = False,
+    task_id: Optional[str] = None,
+) -> List[GradeResult]:
     """
-    统一的智能评分入口函数。
+    统一的评分入口函数
 
-    该函数封装了获取阅卷器和执行批量评分的逻辑，直接返回可用于数据库存储的GradeScore对象。
+    兼容旧API，支持三种评分模式：
+    1. "local" - 本地GPU评分（LocalGrader）
+    2. "api" - API评分（APIGrader，阿里云百炼）
+    3. "vllm" / "multi_agent" - vLLM多智能体评分（LangGraph）
+
+    评分策略：
+    - 填空题（fill_blank）：使用正则匹配，不调用模型
+    - 主观题（subjective）：根据mode调用对应评分器
 
     Args:
-        questions (List[Question]): 问题对象列表。
-        answers (List[str]): 对应的学生答案列表。
-        mode (str): 阅卷器模式 (e.g., "api", "remote", "local")。
-        use_concurrent (bool): 是否强制使用并发批量评分（如有实现）。
-        **kwargs: 传递给阅卷器构造函数的额外参数。
+        questions: 题目列表
+        answers: 学生答案列表
+        mode: 评分模式
+        use_concurrent: 是否使用并发（仅对local/api模式有效）
+        task_id: 任务ID（用于取消检查）
 
     Returns:
-        List[GradeScore]: 包含评分结果的GradeScore对象列表。
-
-    Raises:
-        Exception: 如果评分过程中发生错误。
+        GradeResult列表，每个元素包含 (exam_id, student_id, question_id, score, grader_comment)
     """
-    import time
-    
     if not questions or not answers:
-        logger.warning("评分列表为空，无需执行。")
         return []
-    
+
     if len(questions) != len(answers):
-        raise ValueError("问题列表和答案列表的长度必须一致。")
+        raise ValueError(f"题目数量({len(questions)})与答案数量({len(answers)})不匹配")
 
-    total_questions = len(questions)
-    logger.info(f"开始批量评分: 共 {total_questions} 道题，使用 {mode} 模式")
+    # 填空题直接用正则匹配
+    fill_blank_results: List[Tuple[int, float, str]] = []
+    fill_blank_indices = []
+    subjective_questions: List[Question] = []
+    subjective_answers: List[str] = []
+    subjective_indices: List[int] = []
 
-    try:
-        grader = _get_grader(mode, **kwargs)
-        logger.info(f"使用 {mode} 模式的阅卷器开始批量评分，共 {len(questions)} 道题。")
-        # 根据use_concurrent参数决定是否并发
-        if use_concurrent and hasattr(grader, 'grade_batch_concurrent'):
-            grading_tuples = grader.grade_batch_concurrent(questions, answers, task_id=task_id)
-        elif not use_concurrent and hasattr(grader, 'grade_batch_concurrent'):
-            grading_tuples = grader.grade_single(questions, answers, task_id=task_id)
-        elif hasattr(grader, 'grade_batch_concurrent'):
-            grading_tuples = grader.grade_batch_concurrent(questions, answers, task_id=task_id)
-        else:
-            grading_tuples = grader.grade_single(questions, answers, task_id=task_id)
-        
-        # 转换为GradeScore对象并统计成功/失败
-        grade_results = []
-        for question_id, score, rationale in grading_tuples:
-            grade_result = GradeScore(
-                question_id=question_id,
-                score=score,
-                grader_comment=rationale
+    for i, (q, a) in enumerate(zip(questions, answers)):
+        if q.question_type == "fill_blank":
+            from utils.text_utils import (
+                simple_answer_match,
+                is_blank_answer,
+                clean_recognition_text_for_matching,
             )
-            grade_results.append(grade_result)
-            
-        return grade_results
-    except Exception as e:
-        # 重新抛出异常，让上层调用者（如UI）能够捕获并处理
-        raise
+            if is_blank_answer(a):
+                fill_blank_results.append((q.id, 0.0, "学生未作答或答案为空"))
+            else:
+                cleaned = clean_recognition_text_for_matching(a, q.id)
+                is_match = simple_answer_match(
+                    student_answer=a,
+                    standard_answer=q.standard_answer,
+                    question_id=q.id,
+                )
+                if is_match:
+                    fill_blank_results.append((q.id, q.score, "答案正确"))
+                else:
+                    fill_blank_results.append((q.id, 0.0, f"答案错误: {cleaned}"))
+            fill_blank_indices.append(i)
+        else:
+            subjective_questions.append(q)
+            subjective_answers.append(a)
+            subjective_indices.append(i)
+
+    # 构建结果映射
+    results_map: dict = {}
+
+    # 填空题结果
+    for q_id, score, rationale in fill_blank_results:
+        results_map[fill_blank_indices[fill_blank_results.index((q_id, score, rationale))]] = (
+            q_id, score, rationale
+        )
+
+    # 主观题评分
+    if subjective_questions:
+        try:
+            grader = _get_grader(mode)
+
+            if mode in ("vllm", "multi_agent", "vllm_normal"):
+                # 多智能体及普通vLLM评分
+                langgraph_results = []
+                for q, a in zip(subjective_questions, subjective_answers):
+                    try:
+                        langgraph_result = grader.grade(q, a)
+                        langgraph_results.append((
+                            langgraph_result.question_id,
+                            langgraph_result.score,
+                            langgraph_result.grader_comment,
+                        ))
+                    except Exception as e:
+                        logger.error(f"多智能体评分失败: {e}")
+                        langgraph_results.append((q.id, 0.0, f"评分失败: {e}"))
+
+                for idx, (q_id, score, rationale) in zip(subjective_indices, langgraph_results):
+                    results_map[idx] = (q_id, score, rationale)
+            else:
+                # 传统评分（local/api）
+                if use_concurrent and hasattr(grader, "grade_batch_concurrent"):
+                    grader_results = grader.grade_batch_concurrent(
+                        subjective_questions,
+                        subjective_answers,
+                        task_id=task_id,
+                    )
+                else:
+                    grader_results = grader.grade_single(
+                        subjective_questions,
+                        subjective_answers,
+                        task_id=task_id,
+                    )
+
+                for idx, (q_id, score, rationale) in zip(subjective_indices, grader_results):
+                    results_map[idx] = (q_id, score, rationale)
+
+        except Exception as e:
+            logger.error(f"评分器 {mode} 调用失败: {e}")
+            for idx in subjective_indices:
+                q = questions[idx]
+                results_map[idx] = (q.id, 0.0, f"评分失败: {e}")
+
+    # 按原始顺序返回结果
+    final_results = []
+    for i in range(len(questions)):
+        q_id, score, rationale = results_map.get(i, (questions[i].id, 0.0, "评分异常"))
+        final_results.append(GradeResult(
+            exam_id="",
+            student_id=0,
+            question_id=q_id,
+            score=score,
+            grader_comment=rationale,
+        ))
+
+    return final_results
+
+
+__all__ = [
+    # 核心函数
+    "grade_with_multi_agent",
+    "create_grading_graph",
+    "perform_grade",
+    # 评分器映射
+    "GRADER_MAP",
+    # 数据类
+    "GradingState",
+    "GradeResult",
+    # 枚举
+    "GradingDecision",
+    # Agent类
+    "MultiAgentGrader",
+    # 解法空间管理
+    "save_solution_space",
+    "get_solution_space",
+    "has_solution_space",
+    "delete_solution_space",
+]

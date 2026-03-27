@@ -15,11 +15,11 @@ class ComparisonService:
     """质检对比业务逻辑服务"""
     
     @staticmethod
-    def get_comparison_global_stats(exam_id: str) -> Dict[str, Any]:
+    def get_comparison_global_stats(exam_id: str, custom_threshold: Optional[float] = None) -> Dict[str, Any]:
         """专门获取全局统计信息（标准大厂架构）"""
         try:
             # 使用专门的全局统计API，不包含分页数据
-            return api_client.get_quality_comparison_global_stats(exam_id)
+            return api_client.get_quality_comparison_global_stats(exam_id, custom_threshold=custom_threshold)
         except Exception as e:
             logger.error(f"获取全局统计失败: {e}")
             raise
@@ -28,7 +28,8 @@ class ComparisonService:
     def get_comparison_global_stats_with_filters(
         exam_id: str, 
         compare_flag: Optional[int] = None, 
-        question_id: Optional[int] = None
+        question_id: Optional[int] = None,
+        custom_threshold: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         获取带筛选条件的全局统计信息
@@ -44,7 +45,7 @@ class ComparisonService:
         try:
             # 使用带筛选条件的全局统计API
             return api_client.get_quality_comparison_global_stats(
-                exam_id, compare_flag=compare_flag, question_id=question_id
+                exam_id, compare_flag=compare_flag, question_id=question_id, custom_threshold=custom_threshold
             )
         except Exception as e:
             logger.error(f"获取筛选统计失败: {e}")
@@ -62,6 +63,7 @@ class ComparisonService:
         order_by: str = "secret_code",
         order_desc: bool = False,
         include_global_stats: bool = False,
+        custom_threshold: Optional[float] = None,
     ) -> Dict[str, Any]:
         """获取质检对比分页数据（标准大厂快速架构）"""
         try:
@@ -79,7 +81,8 @@ class ComparisonService:
                     page=page,
                     page_size=page_size,
                     order_by=order_by,
-                    order_desc=order_desc
+                    order_desc=order_desc,
+                    custom_threshold=custom_threshold,
                 )
         except Exception as e:
             logger.error(f"获取质检对比数据失败: {e}")
@@ -90,11 +93,18 @@ class ComparisonService:
         exam_id: str, 
         question_id: Optional[int] = None,
         compare_flag: Optional[int] = None,
-        clear_recognition: bool = False
+        clear_recognition: bool = False,
+        custom_threshold: Optional[float] = None
     ) -> Dict[str, Any]:
         """清空不一致数据"""
         try:
-            return api_client.clear_mismatched_data(exam_id, question_id, compare_flag, clear_recognition)
+            return api_client.clear_mismatched_data(
+                exam_id, 
+                question_id, 
+                compare_flag, 
+                clear_recognition,
+                custom_threshold=custom_threshold
+            )
         except Exception as e:
             logger.error(f"清空不一致数据失败: {e}")
             raise
